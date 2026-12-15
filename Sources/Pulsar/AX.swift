@@ -126,12 +126,15 @@ enum AX {
         var out: [AXUIElement] = []
         out.reserveCapacity(raw.count)
         for w in raw {
-            guard let role = string(w, kAXRoleAttribute as CFString), role == kAXWindowRole as String else { continue }
-            if let sub = string(w, kAXSubroleAttribute as CFString),
-               sub != kAXStandardWindowSubrole as String {
-                continue
-            }
-            if bool(w, kAXMinimizedAttribute as CFString) == true { continue }
+            // Role, subrole and minimised state in one exchange. Only the settability check
+            // below still needs a call of its own (it is not an attribute value).
+            let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXMinimizedAttribute] as CFArray
+            var rawAttrs: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(w, wanted, AXCopyMultipleAttributeOptions(), &rawAttrs) == .success,
+                  let attrs = rawAttrs as? [CFTypeRef], attrs.count == 3 else { continue }
+            guard (attrs[0] as? String) == kAXWindowRole as String else { continue }
+            if let sub = attrs[1] as? String, sub != kAXStandardWindowSubrole as String { continue }
+            if let mini = attrs[2] as? NSNumber, mini.boolValue { continue }
             // A window we cannot move is a window we should not tile.
             var settable: DarwinBoolean = false
             if AXUIElementIsAttributeSettable(w, kAXPositionAttribute as CFString, &settable) == .success,
@@ -170,9 +173,24 @@ enum AX {
         return frame.width >= screen.width - 1 && frame.height >= screen.height - 1
     }
 
+    /// Position and size in ONE round trip.
+    ///
+    /// This is the hottest read in the manager: every sweep, every layout pass and every park
+    /// check asks a window where it is. Reading the two attributes separately doubled the IPC
+    /// cost of all of them; `AXUIElementCopyMultipleAttributeValues` fetches both in one
+    /// exchange. An attribute the app refuses comes back as an AXValue wrapping an AXError, so
+    /// both entries are type-checked before they are unwrapped.
     static func currentFrame(_ el: AXUIElement) -> CGRect? {
-        guard let p = point(el, kAXPositionAttribute as CFString),
-              let s = size(el, kAXSizeAttribute as CFString) else { return nil }
+        let wanted = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(el, wanted, AXCopyMultipleAttributeOptions(), &raw) == .success,
+              let values = raw as? [CFTypeRef], values.count == 2,
+              CFGetTypeID(values[0]) == AXValueGetTypeID(),
+              CFGetTypeID(values[1]) == AXValueGetTypeID() else { return nil }
+        var p = CGPoint.zero
+        var s = CGSize.zero
+        guard AXValueGetValue(values[0] as! AXValue, .cgPoint, &p),
+              AXValueGetValue(values[1] as! AXValue, .cgSize, &s) else { return nil }
         return CGRect(origin: p, size: s)
     }
 

@@ -1,3 +1,24 @@
+## 2.1.6
+
+- Switching workspaces and apps is lighter. A window that is already parked off-screen is
+  remembered instead of being re-measured on every pass; it is re-checked when its app activates
+  or hides, or when the Space or the screen changes. Frame reads now take one Accessibility call
+  instead of two, and the duplicate parking pass after a workspace switch is gone.
+- A window that quits while a Space change or a wake is settling no longer stays in the layout as
+  a ghost holding a pane — which left the only real window on that workspace at part width with an
+  empty strip beside it. The sweep meant to tidy up after the transition was landing inside the
+  transition guard and skipping clean-up; it now runs once the transition is over, and a window
+  whose owning process has exited is dropped by the very next scan, whatever triggered it.
+
+## 2.1.5
+
+- A new window opens on the desktop you are looking at. Closing a window and opening another in the
+  same app — Finder is the usual case — used to send the new window back to the desktop the old one
+  had been on, because an app's remembered workspace was trusted for ten minutes.
+- A window coming back from full screen still returns to its own desktop, however long it was away:
+  it is remembered by its title instead of by its app, so an hour of video no longer costs placement.
+  `dump` now prints each window's workspace.
+
 ## 2.1.4
 
 - A hidden window no longer holds a pane. Apps that hide themselves — Cmd-H, or a menu-bar

@@ -39,10 +39,27 @@ final class Controller: NSObject {
     var recentlyLost: [CFHashCode: (workspace: String, at: Date)] = [:]
     private let lostGrace: TimeInterval = 600
 
-    /// Same idea keyed by app, for the case where the AX element *and* its title both change while
-    /// the window itself does not. Only used when the app has no other tracked window, so it can
-    /// never pull a genuinely new window to an old desktop.
+    /// Same idea keyed by app, for the window whose AX element *and* title both churn while the
+    /// window itself stays put.
+    ///
+    /// Only trusted for a couple of seconds. Within that span the window that comes back is the one
+    /// that just vanished — an element re-created mid-transition, a menu-bar app ordering its window
+    /// out and straight back in. The old ten-minute grace could not tell that apart from the user
+    /// closing a window and opening a new one elsewhere in the same app, so the *new* window was
+    /// dragged back to the old desktop: "whatever I open lands on the desktop it opened on last
+    /// time".
     var lostByApp: [String: (workspace: String, at: Date)] = [:]
+    private let appLossGrace: TimeInterval = 5
+
+    /// Where a window lived a moment before it went full screen, keyed by app and title.
+    ///
+    /// A full-screen window is dropped from the layout deliberately and comes back as a *new* AX
+    /// element when the user leaves full screen — possibly an hour later, so no short grace works.
+    /// Keyed by title rather than by app alone: the app-keyed memory cannot tell the returning
+    /// window from a brand-new one opened afterwards, and that is the bug above.
+    var fullScreenReturn: [String: (workspace: String, at: Date)] = [:]
+    private let fullScreenGrace: TimeInterval = 8 * 60 * 60
+    func fullScreenKey(_ win: Win) -> String { appKey(win) + "|" + win.title }
 
     /// When the app started. Windows that turn up shortly afterwards are returning windows, not new
     /// ones: after an update relaunch the apps finish registering over several seconds, so the first
@@ -246,6 +263,9 @@ final class Controller: NSObject {
                 guard let self else { return }
                 if name == NSWorkspace.didActivateApplicationNotification,
                    let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    // An activating app restores its own saved frame, so any window of its own
+                    // we thought was parked has to be re-checked.
+                    self.forgetParked(pid: app.processIdentifier)
                     self.followActivation(app)
                 }
                 if name == NSWorkspace.didActivateApplicationNotification,
@@ -253,13 +273,21 @@ final class Controller: NSObject {
                     self.refresh(app: app.processIdentifier)
                 } else if name == NSWorkspace.activeSpaceDidChangeNotification {
                     self.spaceChangeAt = Date()
+                    self.forgetParked()
                     // Scanning mid-transition returns empty window lists; wait for the animation.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    // The follow-up has to land AFTER the transition window (1.2 s): at 0.8 s it
+                    // was itself skipped by that guard, so no sweep ever pruned a window that had
+                    // closed or quit during a Space change — it kept holding a pane for ever.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.35) { [weak self] in
                         self?.refresh()
                     }
                 } else if name == NSWorkspace.didWakeNotification {
                     self.handleWake()
                 } else {
+                    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                        // Hide/unhide: the app may bring its windows back wherever it likes.
+                        self.forgetParked(pid: app.processIdentifier)
+                    }
                     self.scheduleRefresh()
                 }
             }
@@ -267,6 +295,7 @@ final class Controller: NSObject {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
+            self?.forgetParked()
             self?.apply()
         }
     }
@@ -291,9 +320,12 @@ final class Controller: NSObject {
         log("wake: display returned, resettling")
         lastOutageAt = Date()
         spaceChangeAt = Date()
+        forgetParked()
         for delay in [1.5, 3.0] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.spaceChangeAt = Date()
+                // Deliberately does NOT re-arm spaceChangeAt here. A refresh taken inside the
+                // transition window skips pruning; re-arming it meant the wake sweeps never
+                // pruned anything, so stale entries survived a whole sleep cycle.
                 self?.refresh()
             }
         }
@@ -356,8 +388,11 @@ final class Controller: NSObject {
 
                 if AX.isFullScreen(el) {
                     // out of scope: never tiled, never parked. Remember where it was, so leaving
-                    // full screen puts it back on its own workspace instead of this one.
+                    // full screen puts it back on its own workspace instead of this one. Keyed by
+                    // title, because the returning window has a new element and may come back long
+                    // after any short grace has run out.
                     if let tracked = store.byHash[hash] {
+                        fullScreenReturn[fullScreenKey(tracked)] = (tracked.workspace, Date())
                         remember(tracked)
                         store.remove(tracked)
                     }
@@ -380,8 +415,14 @@ final class Controller: NSObject {
 
         // Nothing answered: the Accessibility system is quiet. Whatever gets discovered in the next
         // few seconds is a returning window, not a new one.
-        if responsive.isEmpty, !store.byHash.isEmpty {
+        //
+        // Only a full sweep may say this. A single-app refresh runs on every activation and every
+        // window creation — precisely when a Space animation can make one app look silent — and it
+        // must not arm the placement map for every window in the session just because that one app
+        // missed a beat.
+        if only == nil, responsive.isEmpty, !store.byHash.isEmpty {
             lastOutageAt = Date()
+            log("refresh: nothing answered, restore window armed")
         }
         if inSpaceTransition {
             // Windows stay tracked through the transition; the delayed refresh that follows it does
@@ -426,7 +467,8 @@ final class Controller: NSObject {
         }
         if only == nil {
             recentlyLost = recentlyLost.filter { Date().timeIntervalSince($0.value.at) < lostGrace }
-            lostByApp = lostByApp.filter { Date().timeIntervalSince($0.value.at) < lostGrace }
+            lostByApp = lostByApp.filter { Date().timeIntervalSince($0.value.at) < appLossGrace }
+            fullScreenReturn = fullScreenReturn.filter { Date().timeIntervalSince($0.value.at) < fullScreenGrace }
         }
         scheduleSave()
 
@@ -458,16 +500,11 @@ final class Controller: NSObject {
             win.frame = AX.currentFrame(item.el) ?? .zero
             seedMinimum(for: win)
 
+            var why: String?
             if let lost = recentlyLost[win.hash], Date().timeIntervalSince(lost.at) < lostGrace {
                 win.workspace = lost.workspace
                 recentlyLost[win.hash] = nil
-            } else if let appLost = lostByApp[appKey(win)],
-                      Date().timeIntervalSince(appLost.at) < lostGrace,
-                      !store.byHash.values.contains(where: { $0.pid == win.pid }) {
-                // The app's only window was dropped moments ago: this is that window with a new
-                // element. It goes back where it was rather than to whatever desktop is current.
-                win.workspace = appLost.workspace
-                lostByApp[appKey(win)] = nil
+                why = "same element as a window just dropped"
             } else if inRestoreWindow || !hasCompletedFirstRefresh,
                       let remembered = savedWorkspace(for: win) {
                 // Seen before — or at least its app was. Titles drift (a Slack channel's unread
@@ -476,7 +513,26 @@ final class Controller: NSObject {
                 // applies inside the settling window only, so a window opened later still lands
                 // where the user is.
                 win.workspace = remembered
+                why = "restore window"
+            } else if let back = fullScreenReturn[fullScreenKey(win)],
+                      Date().timeIntervalSince(back.at) < fullScreenGrace {
+                // The same window, coming back from full screen on its own desktop.
+                win.workspace = back.workspace
+                fullScreenReturn[fullScreenKey(win)] = nil
+                why = "returning from full screen"
+            } else if let appLost = lostByApp[appKey(win)],
+                      Date().timeIntervalSince(appLost.at) < appLossGrace,
+                      !store.byHash.values.contains(where: { $0.pid == win.pid }) {
+                // The app's only window was dropped seconds ago: this is that window with a new
+                // element. It goes back where it was rather than to whatever desktop is current.
+                win.workspace = appLost.workspace
+                lostByApp[appKey(win)] = nil
+                why = "app's window vanished a moment ago"
             }
+            // Otherwise: a new window. It lands on the workspace the user is looking at, which is
+            // the whole point — no app-keyed memory may move a window the user just opened.
+            log("adopt: \(win.app.localizedName ?? "?") \"\(win.title.prefix(30))\" → \(win.workspace)"
+                + " (\(why ?? "new window")) current=\(store.current)")
             if let weight = savedWeight(for: win) { win.weight = weight }
             store.add(win, to: win.workspace)
         }
@@ -495,6 +551,14 @@ final class Controller: NSObject {
         // evidence that every window closed. Pruning on it is what put every window on one desktop.
         let blind = responsive.isEmpty
         for (hash, win) in store.byHash {
+            // A process that is gone cannot own a window, whichever app this sweep was for.
+            // Testing it before the per-pid filter is the difference between releasing the pane
+            // at once and holding a ghost pane until some unrelated full sweep happens: a browser
+            // that quit right after a Space change left the remaining window at part width.
+            if NSRunningApplication(processIdentifier: win.pid) == nil {
+                doomed.append(win)
+                continue
+            }
             if let pid, win.pid != pid { continue }
             if live.contains(hash) {
                 missedScans[hash] = 0
@@ -558,15 +622,42 @@ final class Controller: NSObject {
         }
     }
 
+    /// Windows confirmed to be parked, keyed by AX hash.
+    ///
+    /// Re-reading every other workspace's frame on every pass is the most expensive thing the
+    /// manager does routinely: one or two Accessibility round trips per hidden window, on every
+    /// activation and every switch, into apps that are napping in the background. A parked
+    /// window only becomes visible again when its app is activated or unhidden, when the Space
+    /// or the screen changes, or when Pulsar itself lays it out — so those events clear this
+    /// memory and a window already known parked costs no read at all.
+    private var parkedKnown: Set<CFHashCode> = []
+
+    /// Forget that windows are parked: one app's after it activates, changes visibility or hides;
+    /// every window's after a Space, screen or wake change.
+    private func forgetParked(pid: pid_t? = nil) {
+        guard let pid else { parkedKnown.removeAll(); return }
+        for win in store.byHash.values where win.pid == pid { parkedKnown.remove(win.hash) }
+    }
+
     private func parkOtherWorkspaces() {
         let currentHashes = Set(store.windows(store.current).map(\.hash))
         let visible = axVisibleFrame
+        let screen = axScreenFrame
+        parkedKnown = parkedKnown.filter { store.byHash[$0] != nil }
+        // Whatever is on screen now is not parked, however it got here.
+        parkedKnown.subtract(currentHashes)
 
-        for (_, win) in store.byHash where !currentHashes.contains(win.hash) {
+        for (hash, win) in store.byHash where !currentHashes.contains(hash) {
+            if parkedKnown.contains(hash) { continue }
             let app = win.app.localizedName ?? "?"
             guard let actual = AX.currentFrame(win.el) else { continue }
-            if AX.coversWholeScreen(win.el, screen: axScreenFrame) { continue }   // never touch
-            if isParked(actual, visible: visible) { continue }
+            // Never touch a window covering the whole screen (full-screen video that has not
+            // flagged itself AXFullScreen yet). Same frame the parked check uses — one read.
+            if actual.width >= screen.width - 1 && actual.height >= screen.height - 1 { continue }
+            if isParked(actual, visible: visible) {
+                parkedKnown.insert(hash)
+                continue
+            }
 
             // Park at the BOTTOM-LEFT corner, not far off to the left.
             //
@@ -580,6 +671,8 @@ final class Controller: NSObject {
             if let after = AX.currentFrame(win.el), !isParked(after, visible: visible) {
                 log("park failed: \(app) still at \(Int(after.minX)),\(Int(after.minY)) "
                     + "\(Int(after.width))x\(Int(after.height))")
+            } else {
+                parkedKnown.insert(hash)
             }
         }
     }
@@ -593,13 +686,13 @@ final class Controller: NSObject {
     ///
     /// Normalising all windows together (rather than scaling the one that moved) keeps the ratio
     /// exact and prevents drift across repeated drags.
-    private func adoptExternalSizes(_ wins: [Win]) {
+    private func adoptExternalSizes(_ wins: [Win], frames: [CGRect?]) {
         guard wins.count > 1 else { return }
 
         var externallyResized = false
         var widths: [CGFloat] = []
-        for win in wins {
-            guard let actual = AX.currentFrame(win.el) else { widths.append(win.frame.width); continue }
+        for (win, frame) in zip(wins, frames) {
+            guard let actual = frame else { widths.append(win.frame.width); continue }
             let widthDelta = abs(actual.width - win.frame.width)
             let heightSame = abs(actual.height - win.frame.height) < 2
             if heightSame && widthDelta > 4 {
@@ -879,7 +972,9 @@ final class Controller: NSObject {
         // 3+: a grid. Slicing one row thin enough for 7 windows drops panes below the minimum
         // width apps accept, and a window that cannot shrink overruns its cell into its neighbour.
         // The grid keeps panes usable and still partitions the screen exactly.
-        adoptExternalSizes(current)
+        // One frame read per window, reused by the weight check and the layout write below.
+        let actualBefore: [CGRect?] = current.map { AX.currentFrame($0.el) }
+        adoptExternalSizes(current, frames: actualBefore)
 
         let minWidths = current.map { store.minWidth[$0.hash] ?? Layout.unknownMinimum }
         let minHeights = current.map { store.minHeight[$0.hash] ?? Layout.unknownMinimum }
@@ -918,11 +1013,11 @@ final class Controller: NSObject {
 
         var clamped = 0
         var narrowed = 0
-        for (win, frame) in zip(current, frames) {
+        for (i, pair) in zip(current, frames).enumerated() {
+            let (win, frame) = pair
             // Defensive: a window may have gone full-screen between refresh and apply.
             if AX.bool(win.el, "AXFullScreen" as CFString) == true { continue }
-            let actual = AX.currentFrame(win.el)
-            guard let actual, !frameMatches(actual, frame) else { continue }
+            guard let actual = actualBefore[i], !frameMatches(actual, frame) else { continue }
 
             AX.setFrame(win.el, frame)
             win.frame = frame
@@ -1137,7 +1232,8 @@ final class Controller: NSObject {
         lastSwitchAt = Date()
         saveImmediately()
         // No rescan: the set of windows did not change, only which ones are visible.
-        parkOtherWorkspaces()
+        // apply() parks the workspaces that were just hidden on its way out, so a second
+        // explicit pass here was pure duplicated Accessibility traffic.
         apply()
         if focusFollowsMouse, focusWindowUnderCursor() { return }
         if let first = store.windows(name).first { setFocus(first) }

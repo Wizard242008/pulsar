@@ -136,6 +136,9 @@ window.
   per window, so it survives refreshes and restarts.
 - **Full-screen windows are left alone.** A window reporting `AXFullScreen` is removed from
   management entirely — never tiled, never hidden.
+- **A new window opens where you are.** The window you just opened lands on the desktop you are
+  looking at. Remembered placement is for windows that were already there, so opening Finder on a
+  fresh workspace does not send it back to the workspace it used before.
 - **Placement survives restarts.** Windows are remembered by app bundle id plus window title, with a
   per-app fallback when the title has changed.
 - **Quitting gives your windows back.** Every hidden window is moved onto the visible screen when

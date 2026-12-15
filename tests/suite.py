@@ -93,9 +93,12 @@ def dump():
             continue
         m = re.match(r'pulsar:\s+\[AX\w+\] "(.*)" (-?\d+),(-?\d+) (\d+)x(\d+) tracked=(true|false)(.*)', line)
         if m and current:
+            tail = m.group(7)
+            ws = re.search(r"ws=(\S+)", tail)
             rec = dict(app=current, title=m.group(1), x=int(m.group(2)), y=int(m.group(3)),
                        w=int(m.group(4)), h=int(m.group(5)), tracked=m.group(6) == "true",
-                       focused="FOCUSED" in m.group(7))
+                       ws=ws.group(1) if ws else None,
+                       focused="FOCUSED" in tail)
             apps[current].append(rec)
             flat.append(rec)
     return apps, {"meta": meta, "flat": flat}
@@ -111,6 +114,43 @@ def visible_rect():
 
 def wmtest_count():
     return len([r for r in peek() if "wmtest" in (r["title"] or "")])
+
+
+def running():
+    return bool(sh("pgrep -x Pulsar").stdout.strip())
+
+
+def shutdown(timeout=12.0):
+    """Ask the app to quit and wait until it is really gone.
+
+    A clean quit saves the workspace map on the way out. Writing defaults while that is still in
+    flight means the app's own save lands on top of the import and the next launch starts from the
+    *old* map — windows then appear on the user's desktops instead of the test workspace.
+    """
+    sh("pkill -TERM -x Pulsar")
+    deadline = time.time() + timeout
+    while time.time() < deadline and running():
+        time.sleep(0.2)
+
+
+def restart(wait=4.0):
+    """Restart the app, falling back to `open -a` when the LaunchAgent refuses to spawn it.
+
+    After a rebuild the job's launch constraint no longer matches the freshly signed binary, so
+    `kickstart` dies with OS_REASON_CODESIGNING and nothing comes back — every test then fails on
+    "no windows" and reads like a product bug. `open -a` starts the same bundle outside the job,
+    which is all the tests need; the agent takes the bundle back at the next login.
+    """
+    shutdown()
+    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar")
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if running():
+            time.sleep(0.5)
+            return
+        time.sleep(0.25)
+    sh("open -a /Applications/Pulsar.app")
+    time.sleep(wait * 0.75 if wait > 2 else 2.0)
 
 
 def finder_close(timeout=8):

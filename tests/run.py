@@ -24,8 +24,9 @@ def snapshot():
 
 
 def restore(path):
-    S.sh(f"pkill -TERM -x Pulsar; sleep 2; defaults import com.devansh.pulsar '{path}'; "
-         f"launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar; sleep 3")
+    S.shutdown()
+    S.sh(f"defaults import com.devansh.pulsar '{path}'")
+    S.restart(3.0)
 
 
 def main():
@@ -35,7 +36,7 @@ def main():
 
     # Point the test app at the test workspace, with the app stopped so its own save cannot
     # overwrite the change.
-    S.sh("pkill -TERM -x Pulsar; sleep 2")
+    S.shutdown()
     import plistlib, subprocess
     dump = subprocess.run(["defaults", "export", "com.devansh.pulsar", "-"],
                           capture_output=True).stdout
@@ -53,7 +54,9 @@ def main():
     prefs["currentWorkspace"] = S.WS
     subprocess.run(["defaults", "import", "com.devansh.pulsar", "-"],
                    input=plistlib.dumps(prefs), check=True)
-    S.sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar; sleep 4")
+    S.sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar")
+    if not S.running():
+        S.restart(4.0)
 
     S.pulsar(f"ws-{S.WS}", wait=0.8)
     S.STATE["vr"] = S.visible_rect()

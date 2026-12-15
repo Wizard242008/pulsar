@@ -284,7 +284,9 @@ extension Controller {
                 let focused = AX.bool(el, kAXFocusedAttribute as CFString) ?? false
                 log("    [\(sub)] \"\(title.prefix(36))\" "
                     + "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) "
-                    + "tracked=\(tracked)" + (focused ? " FOCUSED" : ""))
+                    + "tracked=\(tracked)"
+                    + (store.byHash[CFHash(el)].map { " ws=\($0.workspace)" } ?? "")
+                    + (focused ? " FOCUSED" : ""))
             }
         }
         log("=== END DUMP")

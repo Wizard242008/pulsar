@@ -6,8 +6,9 @@ import subprocess
 import time
 
 import suite as S
-from suite import (BIN, CMD, LOG, STATE, WS, Fail, close, dump, eq, finder_close, finder_open,
-                   no_overlap, ok, peek, pulsar, sh, test, tiles_span, wintest, within)
+from suite import (BIN, CMD, LOG, STATE, WS, Fail, close, current_workspace, dump, eq,
+                   finder_close, finder_open, no_overlap, ok, peek, pulsar, sh, test, tiles_span,
+                   wintest, within)
 
 VR = lambda: STATE["vr"]
 
@@ -559,8 +560,7 @@ def _():
 @test("workspace map survives a restart")
 def _():
     before = sh("defaults read com.devansh.pulsar appWorkspaces").stdout
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(3.5)
+    S.restart(3.5)
     after = sh("defaults read com.devansh.pulsar appWorkspaces").stdout
     eq(sorted(re.findall(r'"(\w[\w.]*)" = (\S+);', after)),
        sorted(re.findall(r'"(\w[\w.]*)" = (\S+);', before)), "the map changed across a restart")
@@ -580,7 +580,7 @@ def _():
     ok(len(rs) == 2, "windows disappeared after a hard kill")
     for r in rs:
         ok(r["w"] > 100 and r["h"] > 100, "window left with an unusable size")
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(4)
+    S.restart(4)
 
 
 @test("save merges instead of replacing the map")
@@ -594,7 +594,7 @@ def _():
     before = sh("defaults read com.devansh.pulsar appWorkspaces").stdout
     sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
     sh("defaults write com.devansh.pulsar appWorkspaces -dict")
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(3.5)
+    S.restart(3.5)
     after = sh("defaults read com.devansh.pulsar appWorkspaces").stdout
     ok("=" in after, "empty map was not recovered from the previous generation")
     if "=" not in before:
@@ -610,8 +610,7 @@ def _():
 @test("corrupt defaults do not crash the app")
 def _():
     sh("defaults write com.devansh.pulsar appWorkspaces -string not-a-dictionary")
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(4)
+    S.restart(4)
     ok(app_alive(), "app died on a corrupted defaults value")
     sh("defaults delete com.devansh.pulsar appWorkspaces")
 
@@ -619,8 +618,7 @@ def _():
 @test("unknown workspace in the map falls back safely")
 def _():
     sh("defaults write com.devansh.pulsar appWorkspaces -dict com.devansh.wintest zz")
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(4)
+    S.restart(4)
     ok(app_alive(), "app died with an unknown workspace name")
     pulsar(f"ws-{WS}", wait=0.8)
 
@@ -642,13 +640,12 @@ def _():
     ok(len(rs) == 3, "windows lost on quit")
     for r in rs:
         ok(r["w"] > 300 and r["h"] > 200, f"window left tiny: {r['w']}x{r['h']}")
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(4)
+    S.restart(4)
 
 
 @test("idle CPU stays near zero")
 def _():
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(4)
+    S.restart(4)
     pid = sh("pgrep -x Pulsar").stdout.strip()
     first = float(sh(f"ps -o cputime= -p {pid}").stdout.split(":")[-1])
     time.sleep(6)
@@ -690,6 +687,55 @@ def _():
     ok(got, "window did not return to its original workspace")
 
 
+@test("a new window opens on the current workspace, not where its app last was")
+def _():
+    # The app-keyed placement memory was trusted for ten minutes, so closing a Finder window on one
+    # desktop and opening a new one elsewhere dragged the new window back to the old desktop. Only a
+    # couple of seconds of that memory is real (an AX element re-created mid-transition), and the
+    # grace must expire well before "close a window, open a new one" does.
+    def finder_rows():
+        return [w for w in dump()[0].get("Finder", []) if "wmtest" in w["title"]]
+
+    def new_window():
+        name = f"wmtest{int(time.time() * 1000) % 1000000}x"
+        sh(f"mkdir -p /tmp/{name}")
+        sh(f"osascript -e 'tell application \"Finder\" to make new Finder window "
+           f"to (POSIX file \"/tmp/{name}\")'")
+
+    def goto(name, timeout=8):
+        """A switch can be undone by focus-follows-mouse a moment later (the pointer is still over
+        the window that was just parked); the second attempt lands on empty desktop and sticks."""
+        end = time.time() + timeout
+        while time.time() < end:
+            pulsar(f"ws-{name}", wait=1.0)
+            if current_workspace() == name:
+                return
+        raise Fail(f"could not stay on workspace {name} (at {current_workspace()})")
+
+    # The restore pass after a launch places windows from the saved map on purpose, so a case about
+    # *new* windows has to run once that pass is over or it measures the restore instead.
+    time.sleep(21)
+    finder_open(1)
+    ours = wait_for(finder_rows, timeout=10)
+    eq(len(ours), 1, "one Finder window to start the placement case")
+    eq(ours[0]["ws"], WS, "the window did not start on the test workspace")
+
+    goto("y")                                       # its desktop is no longer the current one
+    finder_close()                                  # pruned: remembered as "this app lives on z"
+    ok(wait_for(lambda: not finder_rows(), timeout=10), "the closed Finder window stayed in the layout")
+    time.sleep(6)                                   # past the app-loss grace
+    goto("y")
+    ok(not finder_rows(), "a Finder window is still tracked after closing it")
+
+    # Raw creation, not finder_open(): that helper waits for the window to be *visible*, which is
+    # the very thing this case is measuring.
+    new_window()
+    ours = wait_for(finder_rows, timeout=10)
+    eq(len(ours), 1, "the new Finder window was not tracked")
+    eq(ours[0]["ws"], "y", f"a window opened on ws={ours[0]['ws']} while the current desktop was y")
+    pulsar(f"ws-{WS}", wait=0.9)
+
+
 @test("menu item count is stable across openings")
 def _():
     def menu_items():
@@ -705,14 +751,12 @@ def _():
 @test("changing the hotkey modifier changes the menu shortcuts")
 def _():
     sh("defaults write com.devansh.pulsar hotkeyModifier -string control")
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(3.5)
+    S.restart(3.5)
     pulsar("menudump", wait=1.2)
     text = open(LOG, errors="ignore").read()[-4000:]
     ok("[^h]" in text, "hotkeys did not follow the modifier setting")
     sh("defaults write com.devansh.pulsar hotkeyModifier -string option")
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(3.5)
+    S.restart(3.5)
 
 
 @test("layout keeps panes positive when minimums exceed a small screen")
@@ -754,8 +798,7 @@ def _():
 # --------------------------------------------------------------------- first run & update notes
 
 def _restart(wait=3.5):
-    sh("pkill -TERM -x Pulsar"); time.sleep(2.5)
-    sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar"); time.sleep(wait)
+    S.restart(wait)
 
 
 def _window_titled(fragment):
