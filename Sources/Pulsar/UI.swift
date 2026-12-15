@@ -267,7 +267,7 @@ extension Controller: NSMenuDelegate {
 
     @objc func selectWorkspace(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
-        switchWorkspace(name)
+        switchWorkspace(name, from: "menu")
     }
 
     // Menu mirrors of the keyboard commands. The Carbon hotkey fires first for the same
@@ -286,7 +286,7 @@ extension Controller: NSMenuDelegate {
 
     @objc func menuSwitchWorkspace(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
-        switchWorkspace(name)
+        switchWorkspace(name, from: "menu")
     }
 
     @objc func menuSendToWorkspace(_ sender: NSMenuItem) {

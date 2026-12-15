@@ -94,6 +94,10 @@ final class Controller: NSObject {
     /// Switching lays windows out over ~100 ms, and the pointer is over whatever *was* there. Acting
     /// on it immediately means a switch can trigger the next switch before the first has settled.
     private var hoverSuppressedUntil = Date.distantPast
+    /// Workspace hotkeys are ignored for a moment after a wake. The first chord after the display
+    /// comes back can be a stray from the keyboard settling (a sticky Option, the unlock keys);
+    /// it lands within a few seconds of the wake sweeps and switches desktops on its own.
+    private var wakeQuietUntil = Date.distantPast
     /// When the last workspace switch happened, so follow-app can ignore its own echo.
     private var lastSwitchAt = Date.distantPast
     private var watchWork: DispatchWorkItem?
@@ -219,7 +223,7 @@ final class Controller: NSObject {
             guard let key = Key.digit(n) else { continue }
             let name = String(n)
             Hotkeys.shared.register(key, modifiers: hotkeyModifier) { [weak self] in
-                self?.switchWorkspace(name)
+                self?.switchWorkspace(name, from: "hotkey")
             }
             Hotkeys.shared.register(key, modifiers: hotkeyModifier | UInt32(shiftKey)) { [weak self] in
                 self?.moveToWorkspace(name)
@@ -233,7 +237,7 @@ final class Controller: NSObject {
                   let key = Key.letter(c) else { continue }
             let name = String(c)
             Hotkeys.shared.register(key, modifiers: hotkeyModifier) { [weak self] in
-                self?.switchWorkspace(name)
+                self?.switchWorkspace(name, from: "hotkey")
             }
             Hotkeys.shared.register(key, modifiers: hotkeyModifier | UInt32(shiftKey)) { [weak self] in
                 self?.moveToWorkspace(name)
@@ -319,6 +323,7 @@ final class Controller: NSObject {
     func handleWake() {
         log("wake: display returned, resettling")
         lastOutageAt = Date()
+        wakeQuietUntil = Date().addingTimeInterval(3.5)
         spaceChangeAt = Date()
         forgetParked()
         for delay in [1.5, 3.0] {
@@ -756,7 +761,7 @@ final class Controller: NSObject {
         // switch back, at two switches a second until the mouse moved.
         guard !appWindows.contains(where: { $0.workspace == store.current }) else { return }
 
-        switchWorkspace(window.workspace)
+        switchWorkspace(window.workspace, from: "follow")
         setFocus(window)
     }
 
@@ -1220,12 +1225,16 @@ final class Controller: NSObject {
         scheduleSave()
     }
 
-    func switchWorkspace(_ name: String) {
+    func switchWorkspace(_ name: String, from source: String = "direct") {
         guard store.current != name else { return }
+        if source == "hotkey", Date() < wakeQuietUntil {
+            log("hotkey \(name) ignored: workspace hotkeys sleep through the wake settle")
+            return
+        }
         let started = CFAbsoluteTimeGetCurrent()
         defer {
             let ms = (CFAbsoluteTimeGetCurrent() - started) * 1000
-            log(String(format: "switch %@ took %.1f ms", name, ms))
+            log(String(format: "switch %@ took %.1f ms (%@)", name, ms, source))
         }
         store.current = name
         hoverSuppressedUntil = Date().addingTimeInterval(0.4)

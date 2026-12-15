@@ -198,7 +198,7 @@ extension Controller {
         let (verb, arg) = (parts[0], parts[1])
         switch verb {
         case "probe": parkProbe()
-        case "ws":    switchWorkspace(arg)
+        case "ws":    switchWorkspace(arg, from: "debug")
         case "move":  moveToWorkspace(arg)
         case "maxes":
             // What the layout has learned about apps that refuse to grow.

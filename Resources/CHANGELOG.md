@@ -1,3 +1,11 @@
+## 2.1.7
+
+- A workspace hotkey can no longer fire in the few seconds right after the screen wakes. The first
+  chord after a wake (a sticky Option, the unlock keystrokes) could switch desktops on its own —
+  the "everything is on b" surprise after an unlock. Workspace switches are ignored for 3.5 s after
+  a wake, and every switch log line now names its trigger — `(hotkey)`, `(follow)`, `(menu)`,
+  `(debug)` — so a stray switch is no longer anonymous.
+
 ## 2.1.6
 
 - Switching workspaces and apps is lighter. A window that is already parked off-screen is
