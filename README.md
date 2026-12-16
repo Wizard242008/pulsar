@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13+">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-blue" alt="Apple silicon">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
-  <img src="https://img.shields.io/badge/version-2.0.3-lightgrey" alt="2.0.3">
+  <img src="https://img.shields.io/badge/version-2.2.0-lightgrey" alt="2.2.0">
 </p>
 
 ---
@@ -123,6 +123,8 @@ window.
 | Modifier for all shortcuts | moves the whole scheme from `alt` to `control` or `command`, applied immediately; the Hotkeys menu updates to match |
 | Check for Updates | runs an update check on demand |
 | Show Log | opens `~/Library/Logs/Pulsar.log` |
+| Report a Bug… | copies diagnostics to the clipboard and opens the bug report form |
+| Request a Feature… | opens the feature request form |
 
 ## Behaviour
 
@@ -166,6 +168,20 @@ kept across updates, because the bundle identifier and signing certificate do no
 After an update, Pulsar shows a short **What's new** note listing that version's changes (read from
 `Resources/CHANGELOG.md`, so it works offline). It is shown once per version, never on an ordinary
 launch, and can be turned off in **Settings → Behaviour → Show what's new after an update**.
+
+## Feedback
+
+Bugs and ideas are welcome at <https://github.com/Wizard242008/pulsar/issues/new/choose>.
+
+Two menu items fill in the paperwork:
+
+- **Report a Bug…** copies a short diagnostic summary to your clipboard — Pulsar version, macOS, Mac
+  model, memory, display, Accessibility status and settings — and opens the bug report form. Paste
+  it into the Diagnostics field with ⌘V and describe what happened.
+- **Request a Feature…** opens the feature request form for ideas and shortcuts.
+
+Both are also in **Settings → General**. For timing or layout problems, the log at
+`~/Library/Logs/Pulsar.log` has the details.
 
 ## Troubleshooting
 
@@ -218,6 +234,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macos13.0 Sources/Pulsar/*.swift 
 | `Sources/Pulsar/Onboarding.swift` | first-run tour, permission deep link and relaunch |
 | `Sources/Pulsar/WhatsNew.swift` | post-update notes, read from `Resources/CHANGELOG.md` |
 | `Sources/Pulsar/Update.swift` | release check and install |
+| `Sources/Pulsar/Feedback.swift` | bug report, feature request and diagnostics |
 | `Sources/Pulsar/Debug.swift` | development hooks driven by `notifyutil` |
 | `Tools/makeicon` | draws the app icon at every iconset size |
 | `Tools/wmpeek` | reads window geometry without Accessibility |

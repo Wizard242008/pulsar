@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in Pulsar isn't working the way it should.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. In Pulsar's menu choose **Report a Bug…** — it copies diagnostics to your clipboard automatically, then paste them into the Diagnostics field below with ⌘V.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The keystrokes or clicks that show the problem.
+      placeholder: |
+        1. Open two apps
+        2. Press alt + l
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste with ⌘V — copied by Pulsar's Report a Bug… menu item.
+      render: text
+
+  - type: input
+    id: version
+    attributes:
+      label: Pulsar version
+      description: Menu → About Pulsar (e.g. 2.2.0)
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, log excerpts from ~/Library/Logs/Pulsar.log, other window managers or tools running.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I'm running the latest Pulsar release

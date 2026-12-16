@@ -204,7 +204,9 @@ extension Controller {
 
         add(heading("GENERAL"), spacingAfter: 8)
         add(buttonRow([("Check for Updates…", #selector(settingsCheckForUpdates)),
-                       ("Show Log", #selector(settingsShowLog))]), spacingAfter: 12)
+                       ("Show Log", #selector(settingsShowLog))]), spacingAfter: 8)
+        add(buttonRow([("Report a Bug…", #selector(reportBug)),
+                       ("Request a Feature…", #selector(requestFeature))]), spacingAfter: 12)
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"

@@ -1,3 +1,9 @@
+## 2.2.0
+
+- **Report a Bug…** is now in the menu. It copies a diagnostic summary — Pulsar version, macOS, Mac model, memory, display, Accessibility status and settings — to the clipboard, then opens the bug report form on GitHub. Paste the details with ⌘V into the Diagnostics field and describe what happened.
+- **Request a Feature…** is now in the menu. It opens the feature request form for ideas, shortcuts and quality-of-life requests.
+- Both are also in **Settings → General**, and the repository now has bug report and feature request forms so reports arrive with the right details.
+
 ## 2.1.7
 
 - A workspace hotkey can no longer fire in the few seconds right after the screen wakes. The first

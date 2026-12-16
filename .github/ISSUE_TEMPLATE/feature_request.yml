@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest an idea, shortcut or behaviour for Pulsar.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for Pulsar? Describe it below — small quality-of-life ideas are welcome too.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What would you like Pulsar to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: What are you doing today that is awkward or missing?
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Anything you've tried, or another app that gets this right.
+
+  - type: input
+    id: version
+    attributes:
+      label: Pulsar version
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I'd be happy to test this if it gets built

@@ -237,6 +237,16 @@ extension Controller: NSMenuDelegate {
         updates.image = symbol("arrow.down.circle")
         menu.addItem(updates)
 
+        let report = NSMenuItem(title: "Report a Bug…", action: #selector(reportBug), keyEquivalent: "")
+        report.target = self
+        report.image = symbol("exclamationmark.bubble")
+        menu.addItem(report)
+
+        let idea = NSMenuItem(title: "Request a Feature…", action: #selector(requestFeature), keyEquivalent: "")
+        idea.target = self
+        idea.image = symbol("lightbulb")
+        menu.addItem(idea)
+
         let help = NSMenuItem(title: "Pulsar Help", action: #selector(showHelp), keyEquivalent: "?")
         help.target = self
         help.image = symbol("questionmark.circle")

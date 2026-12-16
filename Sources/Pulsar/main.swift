@@ -42,6 +42,12 @@ if CommandLine.arguments.contains("--render-help") {
     exit(0)
 }
 
+// Print the diagnostic snapshot the bug report copies, for testing without opening the UI.
+if CommandLine.arguments.contains("--feedback-diagnostics") {
+    print(Controller.diagnosticsText())
+    exit(0)
+}
+
 // Render the menu-bar glyph to a PNG so its design can be inspected without screen-recording
 // permission (screencapture cannot read the display from a sandboxed shell).
 if let flag = CommandLine.arguments.firstIndex(of: "--render-glyph"),
