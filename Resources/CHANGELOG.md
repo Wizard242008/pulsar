@@ -1,3 +1,7 @@
+## 2.2.1
+
+- A long empty scan (locked screen, display sleep, a quiet stretch with no window events) can no longer pile every window onto the current desktop. The restore window used to expire 20 seconds after the last scan; now it stays armed while nothing is tracked, so returning windows are placed from the saved map instead of being adopted as new windows onto the desktop in view.
+
 ## 2.2.0
 
 - **Report a Bug…** is now in the menu. It copies a diagnostic summary — Pulsar version, macOS, Mac model, memory, display, Accessibility status and settings — to the clipboard, then opens the bug report form on GitHub. Paste the details with ⌘V into the Diagnostics field and describe what happened.

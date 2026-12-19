@@ -70,7 +70,13 @@ final class Controller: NSObject {
     /// emptied. Windows reappearing shortly after one of these are returning windows, so they are
     /// placed from the saved map instead of being dumped on the current desktop.
     var lastOutageAt = Date.distantPast
-    var inRestoreWindow: Bool { Date().timeIntervalSince(max(launchedAt, lastOutageAt)) < 20 }
+    /// An empty store is still an outage, however long it stays empty. The time window alone is
+    /// only refreshed by scans, so a locked screen or a quiet stretch with no events lets the
+    /// 20 s expire before the windows come back; they would then be adopted as new windows on
+    /// whichever workspace happens to be current (the "everything piled onto b" collapse).
+    var inRestoreWindow: Bool {
+        store.byHash.isEmpty || Date().timeIntervalSince(max(launchedAt, lastOutageAt)) < 20
+    }
 
     /// `blind` debug command: pretend every app refused to answer until this moment.
     var blindUntil = Date.distantPast
@@ -500,6 +506,9 @@ final class Controller: NSObject {
     /// transition — which replaces the AX elements — looked like every window closing and every
     /// window opening somewhere new.
     private func adopt(_ found: [(el: AXUIElement, pid: pid_t, app: NSRunningApplication)]) {
+        // Snapshot before the loop: once the first window is added the store is non-empty, so a
+        // later item would otherwise lose the restore lookup if the outage clock expired.
+        let restoreLookup = inRestoreWindow || !hasCompletedFirstRefresh
         for item in found {
             let win = Win(el: item.el, pid: item.pid, app: item.app, workspace: store.current)
             win.frame = AX.currentFrame(item.el) ?? .zero
@@ -510,7 +519,7 @@ final class Controller: NSObject {
                 win.workspace = lost.workspace
                 recentlyLost[win.hash] = nil
                 why = "same element as a window just dropped"
-            } else if inRestoreWindow || !hasCompletedFirstRefresh,
+            } else if restoreLookup,
                       let remembered = savedWorkspace(for: win) {
                 // Seen before — or at least its app was. Titles drift (a Slack channel's unread
                 // count, a browser's page title), so the exact-title key is only the first attempt;
