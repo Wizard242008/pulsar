@@ -46,7 +46,7 @@ extension Controller {
         Memory: \(memoryGB) GB
         Display: \(display)
         Accessibility: \(AXIsProcessTrusted() ? "granted" : "not granted")
-        Settings: follow=\(follow) hover=\(hover) restore=\(restore) modifier=\(modifier)
+        Settings: follow=\(follow) hover=\(hover) restore=\(restore) modifier=\(modifier) gap=\(defaults.integer(forKey: "paneGap")) ignored=\((defaults.stringArray(forKey: "ignoredApps") ?? []).count)
         """
     }
 

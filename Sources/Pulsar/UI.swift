@@ -66,6 +66,15 @@ extension Controller: NSMenuDelegate {
         guard let menu = statusItem?.menu else { return }
         menu.removeAllItems()
 
+        let modMask: NSEvent.ModifierFlags = {
+            switch hotkeyModifierName {
+            case "control": return .control
+            case "command": return .command
+            case "control-option": return [.control, .option]
+            default:        return .option
+            }
+        }()
+
         let trusted = AXIsProcessTrusted()
         let total = store.byHash.count
         let here = store.windows(store.current).count
@@ -76,8 +85,8 @@ extension Controller: NSMenuDelegate {
             string: "Pulsar\n",
             attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]
         )
-        let statusText = trusted
-            ? "Workspace \(store.current) · \(here) window\(here == 1 ? "" : "s") · \(total) managed"
+        let statusText = trusted && !enabled ? "Paused — shortcuts are off" : trusted
+            ? "Workspace \(store.current.uppercased()) · \(total) window\(total == 1 ? "" : "s") managed"
             : "Accessibility permission needed"
         title.append(NSMutableAttributedString(
             string: statusText,
@@ -91,184 +100,101 @@ extension Controller: NSMenuDelegate {
         menu.addItem(header)
         menu.addItem(.separator())
 
-        // Workspaces, with a checkmark on the current one and live window counts.
-        let workspaceItem = NSMenuItem(title: "Workspaces", action: nil, keyEquivalent: "")
-        workspaceItem.image = symbol("rectangle.split.3x1")
-        let workspaceMenu = NSMenu()
-        for name in orderedWorkspaceNames() {
-            let count = store.windows(name).count
-            let item = NSMenuItem(title: "\(name)  —  \(count) window\(count == 1 ? "" : "s")",
-                                  action: #selector(selectWorkspace(_:)), keyEquivalent: "")
+        func item(_ title: String, _ action: Selector?, icon: String? = nil, key: String = "",
+                  mods: NSEvent.ModifierFlags = .command, represented: Any? = nil) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
-            item.representedObject = name
-            item.state = (name == store.current) ? NSControl.StateValue.on : NSControl.StateValue.off
-            workspaceMenu.addItem(item)
+            item.keyEquivalentModifierMask = mods
+            item.representedObject = represented
+            if let icon { item.image = symbol(icon) }
+            return item
         }
-        workspaceItem.submenu = workspaceMenu
-        menu.addItem(workspaceItem)
-
-        let layoutItem = NSMenuItem(
-            title: "Layout: \(store.orientation == .horizontal ? "Horizontal" : "Vertical")",
-            action: #selector(toggleOrientationFromMenu), keyEquivalent: "/"
-        )
-        layoutItem.target = self
-        layoutItem.keyEquivalentModifierMask = [hotkeyModifierName == "control" ? .control
-                                                : hotkeyModifierName == "command" ? .command : .option]
-        layoutItem.image = symbol(store.orientation == .horizontal
-                                  ? "rectangle.split.2x1"
-                                  : "rectangle.split.1x2")
-        menu.addItem(layoutItem)
-
-        let enabledItem = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
-        enabledItem.target = self
-        enabledItem.state = enabled ? NSControl.StateValue.on : NSControl.StateValue.off
-        enabledItem.image = symbol(enabled ? "checkmark.circle" : "pause.circle")
-        menu.addItem(enabledItem)
-
-        let follow = NSMenuItem(title: "Follow App to Its Workspace",
-                                action: #selector(toggleFollow), keyEquivalent: "")
-        follow.target = self
-        follow.state = followAppAcrossWorkspaces ? NSControl.StateValue.on : NSControl.StateValue.off
-        follow.image = symbol("arrow.turn.up.right.diamond")
-        menu.addItem(follow)
-
-        let hover = NSMenuItem(title: "Focus Follows Mouse",
-                               action: #selector(toggleFocusFollowsMouse), keyEquivalent: "")
-        hover.target = self
-        hover.state = focusFollowsMouse ? NSControl.StateValue.on : NSControl.StateValue.off
-        hover.image = symbol("cursorarrow")
-        menu.addItem(hover)
-
-        let retile = NSMenuItem(title: "Re-tile Now", action: #selector(reloadNow), keyEquivalent: "r")
-        retile.target = self
-        retile.image = symbol("arrow.triangle.2.circlepath")
-        menu.addItem(retile)
-
-        menu.addItem(.separator())
+        func submenu(_ title: String, icon: String? = nil, _ items: [NSMenuItem]) -> NSMenuItem {
+            let parent = item(title, nil, icon: icon)
+            let child = NSMenu()
+            child.autoenablesItems = false
+            items.forEach(child.addItem)
+            parent.submenu = child
+            return parent
+        }
 
         if !trusted {
-            let grant = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibility),
-                                   keyEquivalent: "")
-            grant.target = self
-            grant.image = symbol("exclamationmark.triangle")
-            menu.addItem(grant)
+            menu.addItem(item("Grant Accessibility…", #selector(openAccessibilityPane), icon: "exclamationmark.triangle"))
             menu.addItem(.separator())
         }
 
-        // Hotkeys: enabled items that also work when clicked, so the menu is an accurate mirror of
-        // the current binding set (it is rebuilt every time the menu opens).
-        let hotkeysItem = NSMenuItem(title: "Hotkeys", action: nil, keyEquivalent: "")
-        hotkeysItem.image = symbol("keyboard")
-        let hotkeysMenu = NSMenu()
-        let modMask: NSEvent.ModifierFlags = {
-            switch hotkeyModifierName {
-            case "control": return .control
-            case "command": return .command
-            default:        return .option
-            }
-        }()
-
-        func binding(_ title: String, key: String, shift: Bool, action: Selector,
-                     represented: Any? = nil) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.target = self
-            item.keyEquivalentModifierMask = shift ? [modMask, .shift] : [modMask]
-            item.representedObject = represented
-            return item
+        // What is where. Only workspaces in use, named by what they hold; each shows its shortcut.
+        let used = orderedWorkspaceNames()
+        for name in used {
+            let apps = store.windows(name).map { $0.app.localizedName ?? "?" }
+            var unique: [String] = []
+            for app in apps where !unique.contains(app) { unique.append(app) }
+            var contents = unique.prefix(3).joined(separator: ", ")
+            if unique.count > 3 { contents += " +\(unique.count - 3)" }
+            let entry = item("\(name.uppercased())   \(contents.isEmpty ? "Empty" : contents)",
+                             #selector(selectWorkspace(_:)), key: name, mods: modMask, represented: name)
+            entry.state = name == store.current ? .on : .off
+            entry.isEnabled = enabled
+            menu.addItem(entry)
         }
-
-        hotkeysMenu.addItem(binding("Focus Left", key: "h", shift: false, action: #selector(menuFocusLeft)))
-        hotkeysMenu.addItem(binding("Focus Down", key: "j", shift: false, action: #selector(menuFocusDown)))
-        hotkeysMenu.addItem(binding("Focus Up", key: "k", shift: false, action: #selector(menuFocusUp)))
-        hotkeysMenu.addItem(binding("Focus Right", key: "l", shift: false, action: #selector(menuFocusRight)))
-        hotkeysMenu.addItem(.separator())
-        hotkeysMenu.addItem(binding("Move Left", key: "h", shift: true, action: #selector(menuMoveLeft)))
-        hotkeysMenu.addItem(binding("Move Down", key: "j", shift: true, action: #selector(menuMoveDown)))
-        hotkeysMenu.addItem(binding("Move Up", key: "k", shift: true, action: #selector(menuMoveUp)))
-        hotkeysMenu.addItem(binding("Move Right", key: "l", shift: true, action: #selector(menuMoveRight)))
-        hotkeysMenu.addItem(.separator())
-        hotkeysMenu.addItem(binding("Shrink Window", key: "-", shift: false, action: #selector(menuShrink)))
-        hotkeysMenu.addItem(binding("Grow Window", key: "=", shift: false, action: #selector(menuGrow)))
-        hotkeysMenu.addItem(binding("Toggle Layout", key: "/", shift: false, action: #selector(menuToggleLayout)))
-        hotkeysMenu.addItem(.separator())
-
-        let hotkeyWorkspaces = NSMenuItem(title: "Switch Workspace", action: nil, keyEquivalent: "")
-        let hotkeyWorkspaceMenu = NSMenu()
-        for n in 1...9 {
-            hotkeyWorkspaceMenu.addItem(binding("\(n)", key: "\(n)", shift: false,
-                                                action: #selector(menuSwitchWorkspace), represented: "\(n)"))
-        }
-        for letter in "abcdefghijklmnopqrstuvwxyz" where !"hjkl".contains(letter) {
-            hotkeyWorkspaceMenu.addItem(binding(String(letter), key: String(letter), shift: false,
-                                                action: #selector(menuSwitchWorkspace),
-                                                represented: String(letter)))
-        }
-        hotkeyWorkspaces.submenu = hotkeyWorkspaceMenu
-        hotkeysMenu.addItem(hotkeyWorkspaces)
-
-        let sendItem = NSMenuItem(title: "Send Window to Workspace", action: nil, keyEquivalent: "")
-        let sendMenu = NSMenu()
-        for n in 1...9 {
-            sendMenu.addItem(binding("\(n)", key: "\(n)", shift: true,
-                                     action: #selector(menuSendToWorkspace), represented: "\(n)"))
-        }
-        sendItem.submenu = sendMenu
-        hotkeysMenu.addItem(sendItem)
-
-        hotkeysItem.submenu = hotkeysMenu
-        menu.addItem(hotkeysItem)
-
-        let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
-        settings.target = self
-        settings.image = symbol("gearshape")
-        menu.addItem(settings)
-
-        // Reopens the first-run tour. The automatic one only ever appears once, so this is the only
-        // way back to it.
-        let gettingStarted = NSMenuItem(title: "Getting Started…", action: #selector(showGettingStarted),
-                                        keyEquivalent: "")
-        gettingStarted.target = self
-        gettingStarted.image = symbol("sparkles")
-        menu.addItem(gettingStarted)
-
-        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(settingsCheckForUpdates),
-                                 keyEquivalent: "")
-        updates.target = self
-        updates.image = symbol("arrow.down.circle")
-        menu.addItem(updates)
-
-        let report = NSMenuItem(title: "Report a Bug…", action: #selector(reportBug), keyEquivalent: "")
-        report.target = self
-        report.image = symbol("exclamationmark.bubble")
-        menu.addItem(report)
-
-        let idea = NSMenuItem(title: "Request a Feature…", action: #selector(requestFeature), keyEquivalent: "")
-        idea.target = self
-        idea.image = symbol("lightbulb")
-        menu.addItem(idea)
-
-        let help = NSMenuItem(title: "Pulsar Help", action: #selector(showHelp), keyEquivalent: "?")
-        help.target = self
-        help.image = symbol("questionmark.circle")
-        menu.addItem(help)
-
         menu.addItem(.separator())
 
-        let about = NSMenuItem(title: "About Pulsar", action: #selector(showAboutPanel), keyEquivalent: "")
-        about.target = self
-        about.image = symbol("info.circle")
-        menu.addItem(about)
-
+        // The app in front stays in front while this menu is open, so it is the one meant.
+        let front = NSWorkspace.shared.frontmostApplication
+        let ignored = ignoredApps
+        if enabled, here > 0 {
+            let targets = (1...9).map(String.init) + used.filter { $0.first!.isLetter }
+            menu.addItem(submenu("Send Window To", icon: "arrow.right.square",
+                                 targets.filter { $0 != store.current }.map {
+                item($0.uppercased(), #selector(menuSendToWorkspace(_:)), key: $0,
+                     mods: modMask.union(.shift), represented: $0)
+            }))
+        }
+        let sideBySide = store.orientation == .horizontal
+        let layout = item(sideBySide ? "Stack Windows" : "Place Windows Side by Side",
+                          #selector(toggleOrientationFromMenu),
+                          icon: sideBySide ? "rectangle.split.1x2" : "rectangle.split.2x1", key: "/", mods: modMask)
+        layout.isEnabled = enabled
+        menu.addItem(layout)
+        menu.addItem(submenu("Space Between Windows", icon: "squareshape.split.2x2", Self.gapChoices.map { choice in
+            let entry = item(choice.title, #selector(menuSetGap(_:)), represented: choice.points)
+            entry.state = CGFloat(choice.points) == paneGap ? .on : .off
+            return entry
+        }))
+        if let front, front.activationPolicy == .regular, let id = front.bundleIdentifier, !ignored.contains(id) {
+            menu.addItem(item("Leave “\(front.localizedName ?? id)” Alone", #selector(menuToggleIgnored(_:)),
+                              icon: "hand.raised", represented: id))
+        }
+        if !ignored.isEmpty {
+            let apps = ignored.map { (id: $0, name: Self.appName($0)) }.sorted { $0.name < $1.name }
+            menu.addItem(submenu("Apps Left Alone", icon: "hand.raised.slash", apps.map {
+                item("Tile “\($0.name)” Again", #selector(menuToggleIgnored(_:)), represented: $0.id)
+            }))
+        }
         menu.addItem(.separator())
 
-        let quit = NSMenuItem(title: "Quit Pulsar", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        menu.addItem(item(enabled ? "Pause Tiling" : "Resume Tiling", #selector(toggleEnabled),
+                          icon: enabled ? "pause.circle" : "play.circle"))
+        menu.addItem(item("Shortcuts", #selector(toggleCheatSheet), icon: "keyboard", key: "/", mods: modMask.union(.shift)))
+        menu.addItem(item("Settings…", #selector(showSettings), icon: "gearshape", key: ","))
+        menu.addItem(submenu("Help", icon: "questionmark.circle", [
+            item("Pulsar Help", #selector(showHelp)),
+            item("Getting Started…", #selector(showGettingStarted)),
+            item("Re-tile Now", #selector(reloadNow)),
+            .separator(),
+            item("Check for Updates…", #selector(settingsCheckForUpdates)),
+            item("Report a Bug…", #selector(reportBug)),
+            item("Request a Feature…", #selector(requestFeature)),
+            .separator(),
+            item("About Pulsar", #selector(showAboutPanel)),
+        ]))
+        menu.addItem(.separator())
+        menu.addItem(item("Quit Pulsar", #selector(quit), key: "q"))
     }
 
     /// Numbers first, then letters — a stable, predictable order for the submenu.
     private func orderedWorkspaceNames() -> [String] {
-        var names = Set(store.workspaces.keys)
+        var names = Set(store.workspaces.filter { !$0.value.isEmpty }.keys)
         names.insert(store.current)
         let numbers = names.filter { $0.count == 1 && $0.first!.isNumber }.sorted()
         let letters = names.filter { $0.count == 1 && $0.first!.isLetter }.sorted()
@@ -280,40 +206,13 @@ extension Controller: NSMenuDelegate {
         switchWorkspace(name, from: "menu")
     }
 
-    // Menu mirrors of the keyboard commands. The Carbon hotkey fires first for the same
-    // combination, so these exist for clicking and for showing the current bindings.
-    @objc func menuFocusLeft()  { focus(.left) }
-    @objc func menuFocusRight() { focus(.right) }
-    @objc func menuFocusUp()    { focus(.up) }
-    @objc func menuFocusDown()  { focus(.down) }
-    @objc func menuMoveLeft()   { move(.left) }
-    @objc func menuMoveRight()  { move(.right) }
-    @objc func menuMoveUp()     { move(.up) }
-    @objc func menuMoveDown()   { move(.down) }
-    @objc func menuShrink()     { resize(grow: false) }
-    @objc func menuGrow()       { resize(grow: true) }
-    @objc func menuToggleLayout() { toggleOrientation() }
-
-    @objc func menuSwitchWorkspace(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String else { return }
-        switchWorkspace(name, from: "menu")
+    @objc func menuSetGap(_ sender: NSMenuItem) {
+        if let points = sender.representedObject as? Int { setPaneGap(points) }
     }
 
     @objc func menuSendToWorkspace(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         moveToWorkspace(name)
-    }
-
-    @objc func toggleFocusFollowsMouse() {
-        focusFollowsMouse.toggle()
-        UserDefaults.standard.set(focusFollowsMouse, forKey: "focusFollowsMouse")
-        rebuildMenu()
-    }
-
-    @objc func toggleFollow() {
-        followAppAcrossWorkspaces.toggle()
-        UserDefaults.standard.set(followAppAcrossWorkspaces, forKey: "followAppAcrossWorkspaces")
-        rebuildMenu()
     }
 
     @objc func toggleOrientationFromMenu() {

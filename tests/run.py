@@ -9,7 +9,13 @@ import time
 import traceback
 
 import suite as S
-import live  # noqa: F401  — registers the live tests on import
+
+# `--layout` runs only the pure geometry tests: no window is touched and Pulsar is not restarted.
+LAYOUT_ONLY = "--layout" in sys.argv
+if LAYOUT_ONLY:
+    sys.argv.remove("--layout")
+else:
+    import live  # noqa: F401  — registers the live tests on import
 
 BIN = S.BIN
 LOG = S.LOG
@@ -29,7 +35,22 @@ def restore(path):
     S.restart(3.0)
 
 
+def run_layout():
+    failed = 0
+    tests = [t for t in S.TESTS if t[1] == "layout"]
+    for name, _tier, fn in tests:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  [FAIL] {name}: {e}")
+    print(f"{len(tests) - failed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
 def main():
+    if LAYOUT_ONLY:
+        return run_layout()
     only = sys.argv[1] if len(sys.argv) > 1 else None
     backup = snapshot()
     print(f"defaults backed up to {backup}")
@@ -52,6 +73,8 @@ def main():
         windows.pop(key)
     prefs["windowWorkspaces"] = windows
     prefs["currentWorkspace"] = S.WS
+    prefs["orientation"] = "h"      # what the layout assertions assume; restored afterwards
+    prefs["paneGap"] = 0
     subprocess.run(["defaults", "import", "com.devansh.pulsar", "-"],
                    input=plistlib.dumps(prefs), check=True)
     S.sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar")
@@ -62,11 +85,20 @@ def main():
     S.STATE["vr"] = S.visible_rect()
     print(f"visible frame: {S.STATE['vr']}")
 
+    # The first tests talk to the helper app but nothing started it before they ran.
+    if not S.sh("pgrep -x wintest").stdout.strip():
+        S.sh(f"open -g '{BIN}/Wintest.app'")
+        time.sleep(2)
+    # Windows found in the first 20 s after a launch are placed from the saved map on purpose.
+    time.sleep(20)
+
     # Teach the manager that the test app lives on the test workspace; otherwise its saved home is
     # some other workspace and windows are correctly parked instead of tiled there.
     S.wintest("closeall", wait=0.5)
 
-    selected = [(n, t, f) for n, t, f in S.TESTS if not only or only in t or only in n]
+    # A filter may list several names: "a tests|another test".
+    wanted = only.split("|") if only else []
+    selected = [(n, t, f) for n, t, f in S.TESTS if not wanted or any(w in t or w in n for w in wanted)]
     print(f"running {len(selected)} of {len(S.TESTS)} tests\n")
 
     passed, failed, skipped = 0, [], 0

@@ -19,30 +19,40 @@ final class Win {
     var workspace: String
     var weight: CGFloat = 1
     var frame: CGRect = .zero
+    /// When `frame` was last read from the window itself, so a layout pass that directly follows a
+    /// sweep does not ask every window the same question twice.
+    var frameReadAt: CFAbsoluteTime = 0
     /// Whether the window is on screen *here and now*. A hidden app (Cmd-H) or a utility that
     /// orders its window out keeps its entry and its workspace — but it must not hold a pane in
     /// the layout while it is invisible, or its neighbour stays stuck at part width.
     var visible = true
 
+    /// What the last layout pass asked for, and what the app actually settled on. A width that
+    /// matches neither was chosen by the user (a divider drag). `frame` cannot answer that: every
+    /// sweep overwrites it with the current geometry, which erased the very difference being
+    /// looked for, so a drag was undone by the next full refresh.
+    var requested: CGRect?
+    var achieved: CGRect?
+
     init(el: AXUIElement, pid: pid_t, app: NSRunningApplication, workspace: String) {
         self.el = el
+        self.hash = CFHash(el)
         self.pid = pid
         self.app = app
         self.workspace = workspace
     }
 
-    var hash: CFHashCode { CFHash(el) }
+    let hash: CFHashCode
 
-    /// Window title for logging, falling back to the app name.
-    var title: String {
-        let t = AX.string(el, kAXTitleAttribute as CFString) ?? ""
-        return t.isEmpty ? (app.localizedName ?? "untitled") : t
-    }
+    /// Title as of the last sweep. Reading it live is a round trip into the app, and it is wanted
+    /// for every window on every save.
+    var storedTitle = ""
 
-    func currentFrame() -> CGRect? {
-        guard let p = AX.point(el, kAXPositionAttribute as CFString),
-              let s = AX.size(el, kAXSizeAttribute as CFString) else { return nil }
-        return CGRect(origin: p, size: s)
+    /// Window title, falling back to the app name.
+    var title: String { storedTitle.isEmpty ? (app.localizedName ?? "untitled") : storedTitle }
+
+    func refreshTitle() {
+        if let t = AX.string(el, kAXTitleAttribute as CFString) { storedTitle = t }
     }
 }
 
@@ -74,10 +84,84 @@ final class Store {
     var pendingMaxWidth: [CFHashCode: CGFloat] = [:]
     var pendingMaxHeight: [CFHashCode: CGFloat] = [:]
 
+    /// A limit has been seen once and still needs its second, confirming sighting.
+    func isLearning(_ hash: CFHashCode) -> Bool {
+        pendingMinWidth[hash] != nil || pendingMinHeight[hash] != nil
+            || pendingMaxWidth[hash] != nil || pendingMaxHeight[hash] != nil
+    }
+
+    /// Compare what a window settled on with the cell it was offered. Returns whether anything new
+    /// was learned, i.e. whether laying out again could improve matters.
+    ///
+    /// Bigger than the cell means the app has a minimum; smaller means it has a maximum. Either can
+    /// also be an animation in flight or a write that silently did nothing, so it takes two
+    /// agreeing sightings. Believing a single one poisoned Helium's minimum at 1655 pt, which
+    /// over-subscribed the screen and forced the even-split fallback.
+    func learnLimits(_ hash: CFHashCode, cell: CGSize, got: CGSize) -> Bool {
+        let w = Self.learn(hash, cell: cell.width, got: got.width,
+                           min: &minWidth, pendingMin: &pendingMinWidth,
+                           max: &maxWidth, pendingMax: &pendingMaxWidth)
+        let h = Self.learn(hash, cell: cell.height, got: got.height,
+                           min: &minHeight, pendingMin: &pendingMinHeight,
+                           max: &maxHeight, pendingMax: &pendingMaxHeight)
+        return w || h
+    }
+
+    private static func learn(_ hash: CFHashCode, cell: CGFloat, got: CGFloat,
+                              min: inout [CFHashCode: CGFloat], pendingMin: inout [CFHashCode: CGFloat],
+                              max: inout [CFHashCode: CGFloat], pendingMax: inout [CFHashCode: CGFloat]) -> Bool {
+        guard got > 1 else { return false }
+        if got > cell + 2 {
+            pendingMax[hash] = nil
+            if let known = max[hash], got > known + 2 { max[hash] = nil }   // it grew after all
+            if let known = min[hash], known >= got - 2 { pendingMin[hash] = nil; return false }
+            if let seen = pendingMin[hash], abs(seen - got) <= 2 {
+                min[hash] = got
+                pendingMin[hash] = nil
+            } else {
+                pendingMin[hash] = got
+            }
+            return true
+        }
+        pendingMin[hash] = nil
+        // Proof that a recorded minimum was wrong: the window is demonstrably smaller.
+        if let known = min[hash], got < known - 2 { min[hash] = got }
+        guard got < cell - 2 else { pendingMax[hash] = nil; return false }
+        if let known = max[hash], abs(known - got) <= 2 { pendingMax[hash] = nil; return false }
+        if let seen = pendingMax[hash], abs(seen - got) <= 2 {
+            max[hash] = got
+            pendingMax[hash] = nil
+        } else {
+            pendingMax[hash] = got
+        }
+        return true
+    }
+
+    /// Drop limits that the window's present size disproves.
+    ///
+    /// The layout never offers more than a known maximum or less than a known minimum, so a value
+    /// learned from a bad reading could otherwise not be unlearned while the window lived.
+    func correctLimits(_ hash: CFHashCode, seen size: CGSize) {
+        if let limit = maxWidth[hash], size.width > limit + 2 { maxWidth[hash] = nil }
+        if let limit = maxHeight[hash], size.height > limit + 2 { maxHeight[hash] = nil }
+        if let limit = minWidth[hash], size.width > 1, size.width < limit - 2 { minWidth[hash] = size.width }
+        if let limit = minHeight[hash], size.height > 1, size.height < limit - 2 { minHeight[hash] = size.height }
+    }
+
     /// All windows, keyed for O(1) lookup during refresh.
     private(set) var byHash: [CFHashCode: Win] = [:]
 
     func windows(_ name: String) -> [Win] { workspaces[name] ?? [] }
+
+    /// The windows that hold a pane: everything on the workspace except hidden apps.
+    func panes(_ name: String) -> [Win] { windows(name).filter { $0.visible } }
+
+    /// `1`–`9` and `a`–`z` without the focus keys. Anything else in the saved map (a hand-edited
+    /// or corrupted plist) names a workspace no shortcut can reach.
+    static func isWorkspaceName(_ name: String) -> Bool {
+        guard name.count == 1, let c = name.first else { return false }
+        return ("1"..."9").contains(c) || (("a"..."z").contains(c) && !"hjkl".contains(c))
+    }
 
     func add(_ win: Win, to name: String) {
         workspaces[name, default: []].append(win)
@@ -89,6 +173,13 @@ final class Store {
         for key in workspaces.keys {
             workspaces[key]?.removeAll { $0 === win }
         }
+        // Element hashes are reused by the system, so stale limits would be inherited by an
+        // unrelated window later on.
+        let hash = win.hash
+        minWidth[hash] = nil; minHeight[hash] = nil
+        maxWidth[hash] = nil; maxHeight[hash] = nil
+        pendingMinWidth[hash] = nil; pendingMinHeight[hash] = nil
+        pendingMaxWidth[hash] = nil; pendingMaxHeight[hash] = nil
     }
 
     func move(_ win: Win, to name: String, at index: Int? = nil) {
@@ -111,27 +202,5 @@ final class Store {
               let j = list.firstIndex(where: { $0 === b }) else { return }
         list.swapAt(i, j)
         workspaces[a.workspace] = list
-    }
-
-    func index(of win: Win) -> Int? {
-        windows(win.workspace).firstIndex { $0 === win }
-    }
-
-    /// Drop one app's windows that no longer exist, leaving every other app untouched.
-    /// Used when the app itself is still running but a single window was closed.
-    func prune(pid: pid_t, live: Set<CFHashCode>) {
-        for (hash, win) in byHash where win.pid == pid && !live.contains(hash) {
-            byHash.removeValue(forKey: hash)
-            workspaces[win.workspace]?.removeAll { $0.hash == hash }
-        }
-    }
-
-    /// Drop windows whose process is gone, and keep `current` sane.
-    func prune(live: Set<CFHashCode>) {
-        for (hash, win) in byHash where !live.contains(hash) {
-            _ = win
-            byHash.removeValue(forKey: hash)
-            workspaces[win.workspace]?.removeAll { $0.hash == hash }
-        }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Security
 
 // Update checking against GitHub Releases.
 //
@@ -69,6 +70,10 @@ enum Updater {
                 finish(.failed(error.localizedDescription))
                 return
             }
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                finish(.failed("GitHub answered with status \(http.statusCode)"))
+                return
+            }
             guard let data,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let tag = object["tag_name"] as? String else {
@@ -95,8 +100,37 @@ enum Updater {
         }.resume()
     }
 
+    // MARK: - verifying
+
+    /// Whether the bundle at `url` is intact and signed by whoever signed the running app.
+    ///
+    /// The installer replaces the app and clears its quarantine flag, so nothing else would ever
+    /// check the download — and what it installs inherits the Accessibility permission. Returns a
+    /// reason when the bundle must not be installed, nil when it is good.
+    static func signatureProblem(at url: URL) -> String? {
+        var me: SecCode?
+        var mine: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+              SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
+              SecCodeCopyDesignatedRequirement(mine, [], &requirement) == errSecSuccess, let requirement else {
+            return "This copy of Pulsar is not signed, so the update cannot be verified. Download it from GitHub instead."
+        }
+        var candidate: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &candidate) == errSecSuccess, let candidate else {
+            return "The download is not a valid app."
+        }
+        let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures)
+        guard SecStaticCodeCheckValidity(candidate, flags, requirement) == errSecSuccess else {
+            return "The download is not signed by the same developer as this copy, so it was not installed."
+        }
+        return nil
+    }
+
     // MARK: - installing
 
+    /// On success (`nil`) the caller must quit: the installer is waiting for this process to exit.
+    ///
     /// Download the release DMG, copy the app out of it, swap it into /Applications and relaunch.
     ///
     /// The swap runs in a detached shell script: this process is the old bundle, so it has to be
@@ -111,7 +145,11 @@ enum Updater {
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let dmg = work.appendingPathComponent("Pulsar-\(release.version).dmg")
 
-        URLSession.shared.downloadTask(with: dmgURL) { location, _, error in
+        URLSession.shared.downloadTask(with: dmgURL) { location, response, error in
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                DispatchQueue.main.async { completion("Download failed (status \(http.statusCode))") }
+                return
+            }
             guard let location, error == nil else {
                 DispatchQueue.main.async { completion(error?.localizedDescription ?? "Download failed") }
                 return
@@ -132,6 +170,10 @@ enum Updater {
                 DispatchQueue.main.async { completion("Could not mount the disk image") }
                 return
             }
+            guard attach.terminationStatus == 0 else {
+                DispatchQueue.main.async { completion("The disk image is damaged") }
+                return
+            }
 
             // Every path past this point must detach the image. A failed copy used to return early
             // and leave the volume mounted until the next reboot.
@@ -139,8 +181,7 @@ enum Updater {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                 process.arguments = ["detach", mountPoint.path, "-quiet", "-force"]
-                try? process.run()
-                process.waitUntilExit()
+                if (try? process.run()) != nil { process.waitUntilExit() }
             }
 
             let staged = work.appendingPathComponent("Pulsar.app")
@@ -161,25 +202,42 @@ enum Updater {
                 return
             }
 
+            if let problem = signatureProblem(at: staged) {
+                DispatchQueue.main.async { completion(problem) }
+                return
+            }
+
             // The script waits for this process to exit before swapping. Without the wait, `open`
             // only activates the old instance, and the new one quits on the single-instance check.
             let oldPid = ProcessInfo.processInfo.processIdentifier
             let script = work.appendingPathComponent("swap.sh")
             let body = """
             #!/bin/bash
-            for _ in $(seq 1 50); do kill -0 \(oldPid) 2>/dev/null || break; sleep 0.2; done
-            rm -rf /Applications/Pulsar.app
-            /usr/bin/ditto "\(staged.path)" /Applications/Pulsar.app
-            /usr/bin/xattr -dr com.apple.quarantine /Applications/Pulsar.app 2>/dev/null
-            # Relaunch through the launch agent when one is installed, so the new process is owned
-            # by launchd and keeps its RunAtLoad semantics; otherwise fall back to LaunchServices.
-            if /bin/launchctl print "gui/$(id -u)/com.devansh.pulsar" >/dev/null 2>&1; then
-                /bin/launchctl kickstart -k "gui/$(id -u)/com.devansh.pulsar"
-            else
-                /usr/bin/open /Applications/Pulsar.app
+            APP=/Applications/Pulsar.app
+            for _ in $(seq 1 75); do kill -0 \(oldPid) 2>/dev/null || break; sleep 0.2; done
+            # Copy next to the old app first and swap only once the copy is complete, so a full disk
+            # or an interrupted copy leaves the working version in place.
+            rm -rf "$APP.new" "$APP.old"
+            if /usr/bin/ditto "\(staged.path)" "$APP.new"; then
+                /usr/bin/xattr -dr com.apple.quarantine "$APP.new" 2>/dev/null
+                [ -e "$APP" ] && mv "$APP" "$APP.old"
+                if mv "$APP.new" "$APP"; then rm -rf "$APP.old"; else mv "$APP.old" "$APP"; fi
             fi
+            rm -rf "$APP.new"
+            # Through LaunchServices, not `launchctl kickstart`: a loaded agent still holds the old
+            # binary's signature and the new one is killed on launch.
+            LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+            [ -x "$LSR" ] && "$LSR" -f "$APP" >/dev/null 2>&1
+            for _ in 1 2 3; do
+                /usr/bin/open "$APP"
+                sleep 2
+                /usr/bin/pgrep -x Pulsar >/dev/null && break
+            done
             """
-            try? body.write(to: script, atomically: true, encoding: .utf8)
+            guard (try? body.write(to: script, atomically: true, encoding: .utf8)) != nil else {
+                DispatchQueue.main.async { completion("Could not start the installer") }
+                return
+            }
 
             let swap = Process()
             swap.executableURL = URL(fileURLWithPath: "/bin/bash")

@@ -116,6 +116,44 @@ extension Controller {
             return row
         }
 
+        /// A label on the left and a popup on the right.
+        func popupRow(_ title: String, _ choices: [String], selected: Int, action: Selector) -> NSView {
+            let row = NSView()
+            let label = NSTextField(labelWithString: title)
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: choices)
+            popup.selectItem(at: selected)
+            popup.target = self
+            popup.action = action
+            for view in [label, popup] as [NSView] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(view)
+            }
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                popup.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                popup.topAnchor.constraint(equalTo: row.topAnchor),
+                popup.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                popup.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 12),
+            ])
+            return row
+        }
+
+        // MARK: LAYOUT
+
+        add(heading("LAYOUT"), spacingAfter: 8)
+        add(popupRow("Space between windows", Self.gapChoices.map(\.title),
+                     selected: Self.gapChoices.firstIndex { CGFloat($0.points) == paneGap } ?? 0,
+                     action: #selector(settingsGapChanged(_:))), spacingAfter: 8)
+        let ignoredNote = NSTextField(wrappingLabelWithString: ignoredApps.isEmpty
+            ? "To keep an app out of the layout, bring it to the front and choose “Leave … Alone” in the Pulsar menu."
+            : "Left alone: " + ignoredApps.map(Self.appName).sorted().joined(separator: ", ")
+                + ". Change this in the Pulsar menu.")
+        ignoredNote.font = .systemFont(ofSize: 11)
+        ignoredNote.textColor = .secondaryLabelColor
+        add(ignoredNote, spacingAfter: 22)
+
         // MARK: BEHAVIOUR
 
         add(heading("BEHAVIOUR"), spacingAfter: 8)
@@ -128,6 +166,9 @@ extension Controller {
         add(option("Restore my layout at launch", on: restoreOnLaunch,
                    action: #selector(settingsToggleRestore),
                    note: "Puts windows back on their workspaces and reopens the workspace you were using."), spacingAfter: 10)
+        add(option("Open Pulsar at login", on: LoginItem.isEnabled,
+                   action: #selector(settingsToggleLogin(_:)),
+                   note: "Starts tiling as soon as you log in."), spacingAfter: 10)
         let whatsNewOn = UserDefaults.standard.object(forKey: "showWhatsNew") == nil
             || UserDefaults.standard.bool(forKey: "showWhatsNew")
         add(option("Show what's new after an update", on: whatsNewOn,
@@ -137,38 +178,19 @@ extension Controller {
         // MARK: KEYS
 
         add(heading("KEYS"), spacingAfter: 8)
-        let modifierRow = NSView()
-        let modifierLabel = NSTextField(labelWithString: "Modifier for all shortcuts")
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: ["Option ⌥", "Control ⌃", "Command ⌘"])
-        switch hotkeyModifierName {
-        case "control": popup.selectItem(at: 1)
-        case "command": popup.selectItem(at: 2)
-        default: popup.selectItem(at: 0)
-        }
-        popup.target = self
-        popup.action = #selector(settingsModifierChanged(_:))
-        for view in [modifierLabel, popup] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            modifierRow.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            modifierLabel.leadingAnchor.constraint(equalTo: modifierRow.leadingAnchor),
-            modifierLabel.centerYAnchor.constraint(equalTo: modifierRow.centerYAnchor),
-            popup.trailingAnchor.constraint(equalTo: modifierRow.trailingAnchor),
-            popup.topAnchor.constraint(equalTo: modifierRow.topAnchor),
-            popup.bottomAnchor.constraint(equalTo: modifierRow.bottomAnchor),
-            popup.leadingAnchor.constraint(greaterThanOrEqualTo: modifierLabel.trailingAnchor, constant: 12),
-        ])
-        add(modifierRow, spacingAfter: 6)
+        add(popupRow("Modifier for all shortcuts",
+                     ["Option ⌥", "Control ⌃", "Command ⌘", "Control + Option ⌃⌥"],
+                     selected: Self.modifierNames.firstIndex(of: hotkeyModifierName) ?? 0,
+                     action: #selector(settingsModifierChanged(_:))), spacingAfter: 6)
 
         let modifierNote = NSTextField(wrappingLabelWithString:
-            "Applies to focus, move, resize, layout and workspace shortcuts. Shift is added for the “move” variants.")
+            "Applies to focus, move, resize, layout and workspace shortcuts. Shift is added for the “move” variants. Command replaces everyday shortcuts such as ⌘C, ⌘V and ⌘Q in every app; Control + Option conflicts with the least.")
         modifierNote.font = .systemFont(ofSize: 11)
         modifierNote.textColor = .secondaryLabelColor
         add(modifierNote, spacingAfter: 8)
 
         add(buttonRow([("Show the Guided Tour…", #selector(settingsShowTour)),
+                       ("Shortcut Card", #selector(toggleCheatSheet)),
                        ("Pulsar Help", #selector(showHelp))]), spacingAfter: 22)
 
         // MARK: PERMISSIONS
@@ -186,7 +208,7 @@ extension Controller {
             add(buttonRow([("Re-tile Now", #selector(settingsRetile)),
                            ("Relaunch Pulsar", #selector(relaunchApp))]), spacingAfter: 6)
             let note = NSTextField(wrappingLabelWithString:
-                "macOS applies a permission only to processes started after the switch was turned on. Relaunch if tiling is not working yet.")
+                "Tiling starts by itself once the permission is on. If it has not, relaunch.")
             note.font = .systemFont(ofSize: 11)
             note.textColor = .secondaryLabelColor
             add(note, spacingAfter: 22)
@@ -194,7 +216,7 @@ extension Controller {
             add(buttonRow([("Open Accessibility Settings…", #selector(openAccessibilityPane)),
                            ("Check Again", #selector(settingsCheckPermission))]), spacingAfter: 6)
             let note = NSTextField(wrappingLabelWithString:
-                "In System Settings, switch Pulsar on under Privacy & Security → Accessibility, then relaunch. This line turns green when the permission is seen.")
+                "In System Settings, switch Pulsar on under Privacy & Security → Accessibility. Tiling starts by itself.")
             note.font = .systemFont(ofSize: 11)
             note.textColor = .secondaryLabelColor
             add(note, spacingAfter: 22)
@@ -241,6 +263,13 @@ extension Controller {
         UserDefaults.standard.set(sender.state == .on, forKey: "showWhatsNew")
     }
 
+    @objc func settingsToggleLogin(_ sender: NSButton) {
+        if let problem = LoginItem.set(sender.state == .on) {
+            alert("Couldn’t change the login item", problem)
+        }
+        sender.state = LoginItem.isEnabled ? .on : .off
+    }
+
     @objc func settingsCheckPermission() {
         // Rebuild the window so the status line and buttons reflect the current answer.
         settingsWindow?.close()
@@ -264,10 +293,17 @@ extension Controller {
     }
 
     @objc func settingsModifierChanged(_ sender: NSPopUpButton) {
-        let names = ["option", "control", "command"]
-        let name = names[max(0, min(sender.indexOfSelectedItem, names.count - 1))]
+        let name = Self.modifierNames[max(0, min(sender.indexOfSelectedItem, Self.modifierNames.count - 1))]
         UserDefaults.standard.set(name, forKey: "hotkeyModifier")
         reRegisterHotkeys()
+        closeCheatSheet()
+        if onboardingWindow != nil { renderOnboardingStep() }
+    }
+
+    static let modifierNames = ["option", "control", "command", "control-option"]
+
+    @objc func settingsGapChanged(_ sender: NSPopUpButton) {
+        setPaneGap(Self.gapChoices[max(0, min(sender.indexOfSelectedItem, Self.gapChoices.count - 1))].points)
     }
 
     @objc func settingsRetile() { refresh() }
@@ -295,12 +331,32 @@ extension Controller {
     }
 
     /// Checked once a day in the background; never blocks launch.
+    ///
+    /// Checking only at launch meant an app that stays open for weeks never checked again. The
+    /// system scheduler picks a quiet moment, so this adds no timer of our own.
+    func startUpdateSchedule() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            self?.autoCheckForUpdates()
+        }
+        let activity = NSBackgroundActivityScheduler(identifier: "com.devansh.pulsar.updatecheck")
+        activity.repeats = true
+        activity.interval = 6 * 60 * 60
+        activity.qualityOfService = .background
+        activity.schedule { [weak self] done in
+            DispatchQueue.main.async { self?.autoCheckForUpdates() }
+            done(.finished)
+        }
+        updateActivity = activity
+    }
+
     func autoCheckForUpdates() {
         let defaults = UserDefaults.standard
         let last = defaults.double(forKey: "lastUpdateCheck")
         guard Date().timeIntervalSince1970 - last > 86_400 else { return }
-        defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
         Updater.check { [weak self] result in
+            // Being offline is not a check; leave the date alone so the next chance is taken.
+            if case .failed = result { return }
+            defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
             if case .available(let release) = result { self?.present(release) }
         }
     }
@@ -328,7 +384,13 @@ extension Controller {
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             Updater.install(release) { [weak self] error in
-                if let error { self?.alert("Update failed", error) }
+                if let error {
+                    self?.alert("Update failed", error)
+                } else {
+                    // The installer waits for this process before it swaps the app and reopens it.
+                    log("update: installing \(release.version), quitting")
+                    NSApp.terminate(nil)
+                }
             }
         case .alertSecondButtonReturn:
             if let url = release.pageURL { NSWorkspace.shared.open(url) }
@@ -596,6 +658,8 @@ extension Controller {
     alt + shift + h j k l    move the focused window
     alt + -  /  alt + =      shrink / grow
     alt + /                  toggle horizontal / vertical
+    alt + `                  back to the last workspace
+    alt + shift + /          shortcut card
     alt + 1…9                switch workspace
     alt + shift + 1…9        send window to workspace
     alt + a…z                lettered workspaces

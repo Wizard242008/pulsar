@@ -87,6 +87,59 @@ for dir in [Direction.left, .right, .up, .down] {
     gridNeighbours["\(dir)"] = grid
 }
 
+// The same space between panes and around them.
+for (name, count) in [("gapOne", 1), ("gapTwo", 2)] {
+    let area = CGRect(x: 0, y: 0, width: 1000, height: 500).insetBy(dx: 6, dy: 6)
+    let cells = Layout.frames(weights: Array(repeating: 1, count: count), minimums: [], in: area, orientation: .horizontal)
+    cases.append((name, Layout.padded(cells, gap: 12)))
+}
+cases.append(("gapHuge", Layout.padded([CGRect(x: 0, y: 0, width: 10, height: 10)], gap: 60)))
+
+// A capped window inside a grid row must not leave a gap either.
+cases.append(("gridCapped",
+              Layout.grid(weights: [1, 1, 1, 1], minWidths: [44, 44, 44, 44], minHeights: [44, 44, 44, 44],
+                          maxWidths: [.greatestFiniteMagnitude, 500, .greatestFiniteMagnitude, .greatestFiniteMagnitude],
+                          in: CGRect(x: 0, y: 0, width: 1680, height: 1019), columns: 2)))
+
+// --- a divider drag, folded into weights and laid out again ---
+func drag(_ before: [CGFloat], _ after: [CGFloat], _ resized: [Bool], _ total: CGFloat) -> [CGRect] {
+    guard let w = Layout.weights(resizedFrom: before, to: after, resized: resized, total: total) else { return [] }
+    return framesH(w, [], total, 500)
+}
+cases.append(("dragTwo", drag([840, 840], [1000, 840], [true, false], 1680)))
+cases.append(("dragSecond", drag([840, 840], [840, 500], [false, true], 1680)))
+cases.append(("dragThree", drag([400, 800, 480], [600, 800, 480], [true, false, false], 1680)))
+cases.append(("dragTooFar", drag([840, 840], [1900, 840], [true, false], 1680)))
+cases.append(("dragNone", drag([840, 840], [840, 840], [false, false], 1680)))
+
+// --- limits apps impose on themselves ---
+var limits: [String: Double] = [:]
+do {
+    let store = Store()
+    func offer(_ id: CFHashCode, _ cell: CGFloat, _ got: CGFloat) -> Double {
+        store.learnLimits(id, cell: CGSize(width: cell, height: 500), got: CGSize(width: got, height: 500)) ? 1 : 0
+    }
+    limits["min.first"] = offer(1, 400, 660)
+    limits["min.afterOne"] = Double(store.minWidth[1] ?? -1)
+    _ = offer(1, 400, 660)
+    limits["min.afterTwo"] = Double(store.minWidth[1] ?? -1)
+    limits["min.knownIsNotNews"] = offer(1, 400, 660)
+    limits["min.stillLearning"] = store.isLearning(1) ? 1 : 0
+    store.correctLimits(1, seen: CGSize(width: 500, height: 500))
+    limits["min.corrected"] = Double(store.minWidth[1] ?? -1)
+
+    _ = offer(2, 840, 757); _ = offer(2, 840, 757)
+    limits["max.afterTwo"] = Double(store.maxWidth[2] ?? -1)
+    limits["max.knownIsNotNews"] = offer(2, 840, 757)
+    store.correctLimits(2, seen: CGSize(width: 900, height: 500))
+    limits["max.disproved"] = Double(store.maxWidth[2] ?? -1)
+
+    _ = offer(3, 840, 600); _ = offer(3, 840, 700)      // an animation: two different readings
+    limits["max.animation"] = Double(store.maxWidth[3] ?? -1)
+}
+let names = ["1", "9", "a", "z", "h", "0", "zz", "", "A"]
+let workspaceNames = Dictionary(uniqueKeysWithValues: names.map { ($0, Store.isWorkspaceName($0)) })
+
 var out: [String: Any] = [:]
 for (name, rects) in cases {
     out[name] = rects.map { ["x": Double($0.minX), "y": Double($0.minY),
@@ -95,6 +148,7 @@ for (name, rects) in cases {
 var columns: [String: Int] = [:]
 for n in 1...12 { columns["\(n)"] = Layout.preferredColumns(for: n) }
 
-let payload: [String: Any] = ["cases": out, "neighbours": neighbours, "gridNeighbours": gridNeighbours, "columns": columns]
+let payload: [String: Any] = ["cases": out, "neighbours": neighbours, "gridNeighbours": gridNeighbours, "columns": columns,
+                              "limits": limits, "workspaceNames": workspaceNames]
 let data = try! JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 print(String(data: data, encoding: .utf8)!)

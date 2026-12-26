@@ -1,3 +1,20 @@
+# Changelog
+
+Newest first. The app reads the section matching its own version to fill the "What's new" sheet, so
+keep the heading format exactly `## <version>` and the bullets starting with `- `.
+
+## 2.3.0
+
+- Switching workspaces is several times faster, and hidden windows now slip away behind the new ones instead of showing in the bottom-left corner.
+- Much more responsive: Pulsar no longer waits for busy apps while you press shortcuts.
+- Watching a full-screen video, or locking the screen, no longer makes Pulsar forget and re-find your windows.
+- New shortcuts: ⌥` jumps back to the last workspace, and ⌥⇧/ shows a card with every shortcut.
+- New: optional space between windows, apps you can leave alone, open at login, and Control + Option as the modifier.
+- A simpler menu: your workspaces and what is in them come first, and rarely used items moved under Help.
+- A better first run: tiling starts as soon as you allow it, and the tour lets you try the shortcuts.
+- Resizing a window by hand sticks at exactly the size you chose, and switching workspaces returns to the window you last used.
+- Pausing tiling gives every window back. Updates verify the developer signature and keep the old version if anything goes wrong.
+
 ## 2.2.1
 
 - A long empty scan (locked screen, display sleep, a quiet stretch with no window events) can no longer pile every window onto the current desktop. The restore window used to expire 20 seconds after the last scan; now it stays armed while nothing is tracked, so returning windows are placed from the saved map instead of being adopted as new windows onto the desktop in view.
@@ -52,11 +69,6 @@
   the pane it was holding is released and the neighbour expands to the full width.
 - Directional focus follows the screen, not the window list, and the update installer waits for the
   old process to exit before swapping the bundle.
-
-# Changelog
-
-Newest first. The app reads the section matching its own version to fill the "What's new" sheet, so
-keep the heading format exactly `## <version>` and the bullets starting with `- `.
 
 ## 2.1.2
 

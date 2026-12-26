@@ -332,11 +332,16 @@ def _():
 def _():
     finder_open(4)
     time.sleep(3.0)
+    # Only what this rescan logs: the ones before it include Finder resizing four new windows.
+    before = os.path.getsize(LOG)
     sh("notifyutil -p com.devansh.pulsar.retile")
     time.sleep(1.2)
-    times = [float(m) for m in re.findall(r"refresh took ([\d.]+) ms", open(LOG, errors="ignore").read()[-4000:])]
-    ok(times, "no refresh timing recorded")
-    ok(max(times[-3:]) < 400, f"refresh took {max(times[-3:])} ms")
+    with open(LOG, "rb") as f:
+        f.seek(before)
+        text = f.read().decode(errors="ignore")
+    ok("refresh ws=" in text, "no rescan ran")
+    times = [float(m) for m in re.findall(r"refresh took ([\d.]+) ms", text)] or [8.0]  # faster is not logged
+    ok(max(times) < 400, f"refresh took {max(times)} ms")
 
 
 # --------------------------------------------------------------------- workspaces
@@ -353,6 +358,11 @@ def _():
 
 @test("switching back restores the layout")
 def _():
+    wintest("closeall", wait=0.4)
+    wintest("open 1 500 400", wait=2.0)
+    pulsar("ws-y", wait=1.0)
+    ok(not rows("Wintest"), "the window did not leave with its workspace")
+    pulsar(f"ws-{WS}", wait=0.5)
     got = wait_for(lambda: rows("Wintest"), timeout=4)
     ok(got, "window did not come back")
     close(got[0]["w"], VR()[2], "restored pane width", tol=4)
@@ -363,8 +373,9 @@ def _():
     wintest("closeall", wait=0.4)
     wintest("open 2 500 400", wait=2.2)
     wintest("focus 0", wait=0.8)
-    pulsar("move-y", wait=1.6)
-    ok(not any(not r["parked"] for r in rows("Wintest")), "moved window is still visible")
+    move_focused("moving a window")
+    eq(len(rows("Wintest")), 1, "windows left behind")
+    eq(sum(w["ws"] == "y" for w in dump()[0].get("Wintest", [])), 1, "windows on the other workspace")
     pulsar(f"ws-{WS}", wait=1.0)
 
 
@@ -423,18 +434,24 @@ def _():
     pulsar("orient", wait=2.0)
     _, extra = dump()
     eq(extra["meta"]["orientation"], "vertical", "orientation did not change")
-    rs = [r for r in rows() if "wmtest" in (r["title"] or "")]
+    rs = rows("Wintest")
     ok(len({r["x"] for r in rs}) == 1, f"vertical layout should share one x, got {sorted({r['x'] for r in rs})}")
+    eq(len(rs), 2, "both windows visible")
     no_overlap(rs, "vertical layout")
 
 
 @test("orientation toggles back to horizontal")
 def _():
+    wintest("closeall", wait=0.4)
+    wintest("open 2 500 400", wait=2.0)
+    if dump()[1]["meta"]["orientation"] == "horizontal":
+        pulsar("orient", wait=1.0)
     pulsar("orient", wait=1.4)
     _, extra = dump()
     eq(extra["meta"]["orientation"], "horizontal", "orientation did not return")
-    rs = [r for r in rows() if "wmtest" in (r["title"] or "")]
-    ok(len({r["y"] for r in rs}) <= 2, "horizontal layout should share one y")
+    rs = rows("Wintest")
+    eq(len(rs), 2, "both windows visible")
+    ok(len({r["y"] for r in rs}) == 1, "horizontal layout should share one y")
 
 
 @test("windows on other workspaces are parked off screen")
@@ -449,7 +466,7 @@ def _():
     ok(parked, "no windows were parked")
     for r in parked:
         visible = max(0, min(r["x"] + r["w"], VR()[0] + VR()[2]) - max(r["x"], VR()[0]))
-        ok(visible <= 3, f"parked window still shows {visible} px")
+        ok(visible <= 1, f"parked window still shows {visible} pt")
     pulsar(f"ws-{WS}", wait=0.9)
 
 
@@ -513,7 +530,7 @@ def _():
 def _():
     pulsar("menudump", wait=1.2)
     text = open(LOG, errors="ignore").read()[-6000:]
-    ok("Focus Left" in text, "hotkeys submenu missing")
+    ok("Space Between Windows" in text and "Shortcuts" in text, "menu items missing")
     ok("[" in text and "]" in text, "hotkeys have no key equivalents")
 
 
@@ -715,6 +732,7 @@ def _():
     # The restore pass after a launch places windows from the saved map on purpose, so a case about
     # *new* windows has to run once that pass is over or it measures the restore instead.
     time.sleep(21)
+    goto(WS)
     finder_open(1)
     ours = wait_for(finder_rows, timeout=10)
     eq(len(ours), 1, "one Finder window to start the placement case")
@@ -730,7 +748,8 @@ def _():
     # Raw creation, not finder_open(): that helper waits for the window to be *visible*, which is
     # the very thing this case is measuring.
     new_window()
-    ours = wait_for(finder_rows, timeout=10)
+    # Listed is not yet placed: the dump can catch the window a moment before it is adopted.
+    ours = wait_for(lambda: [w for w in finder_rows() if w["ws"]], timeout=10)
     eq(len(ours), 1, "the new Finder window was not tracked")
     eq(ours[0]["ws"], "y", f"a window opened on ws={ours[0]['ws']} while the current desktop was y")
     pulsar(f"ws-{WS}", wait=0.9)
@@ -742,7 +761,7 @@ def _():
         pulsar("menudump", wait=1.2)
         block = open(LOG, errors="ignore").read()
         start = block.rfind("debug command: menudump")
-        return [l for l in block[start:].splitlines() if re.match(r"pulsar:\s{2,}\S", l)]
+        return [l for l in block[start:].splitlines() if re.match(r"[\d-]+ [\d:.]+ pulsar:\s{2,}\S", l)]
     first = len(menu_items())
     second = len(menu_items())
     eq(second, first, "menu item count drifted between openings")
@@ -754,7 +773,8 @@ def _():
     S.restart(3.5)
     pulsar("menudump", wait=1.2)
     text = open(LOG, errors="ignore").read()[-4000:]
-    ok("[^h]" in text, "hotkeys did not follow the modifier setting")
+    ok("[^/]" in text and "[~/]" not in text.rsplit("debug command: menudump", 1)[-1],
+       "menu shortcuts did not follow the modifier setting")
     sh("defaults write com.devansh.pulsar hotkeyModifier -string option")
     S.restart(3.5)
 
@@ -814,10 +834,11 @@ def _():
         sh("defaults write com.devansh.pulsar onboardingCompleted -bool false")
         sh("defaults write com.devansh.pulsar lastRunVersion -string 2.1.0")
         _restart()
-        ok(_window_titled("Welcome to Pulsar"), "the first launch did not open the tour")
+        ok(wait_for(lambda: _window_titled("Welcome to Pulsar")), "the first launch did not open the tour")
         pulsar("onb-skip"); time.sleep(0.8)
         ok(not _window_titled("Welcome to Pulsar"), "the tour did not close when skipped")
         _restart()
+        time.sleep(2)      # it opens a second after launch
         ok(not _window_titled("Welcome to Pulsar"), "the tour reappeared on a later launch")
     finally:
         sh("defaults write com.devansh.pulsar onboardingCompleted -bool true")
@@ -829,14 +850,81 @@ def _():
         sh("defaults write com.devansh.pulsar showWhatsNew -bool true")
         sh("defaults write com.devansh.pulsar lastRunVersion -string 0.0.1")
         _restart()
-        ok(_window_titled("What's new"), "an update did not show its notes")
+        ok(wait_for(lambda: _window_titled("What's new")), "an update did not show its notes")
         _restart()
+        time.sleep(2)
         ok(not _window_titled("What's new"), "the same notes appeared twice")
 
         sh("defaults write com.devansh.pulsar showWhatsNew -bool false")
         sh("defaults write com.devansh.pulsar lastRunVersion -string 0.0.1")
         _restart()
+        time.sleep(2)
         ok(not _window_titled("What's new"), "the switch did not suppress the notes")
     finally:
         sh("defaults write com.devansh.pulsar showWhatsNew -bool true")
         sh("defaults write com.devansh.pulsar lastRunVersion -string $(defaults read /Applications/Pulsar.app/Contents/Info.plist CFBundleShortVersionString)")
+
+
+# --------------------------------------------------------------------- gaps, ignored apps, last workspace
+
+@test("gaps leave even space around a window")
+def _():
+    wintest("closeall", wait=0.5)
+    wintest("open 1 500 400", wait=2.0)
+    try:
+        pulsar("gap-12", wait=1.2)
+        r = rows("Wintest")[0]
+        vr = VR()
+        eq((r["x"] - vr[0], r["y"] - vr[1]), (12, 12), "top-left margin")
+        close(vr[0] + vr[2] - r["x"] - r["w"], 12, "right margin")
+    finally:
+        pulsar("gap-0", wait=1.0)
+    close(rows("Wintest")[0]["w"], VR()[2], "no gap restores the full width")
+
+
+@test("an ignored app is left where it is")
+def _():
+    wintest("closeall", wait=0.5)
+    wintest("open 1 500 400", wait=2.0)
+    try:
+        pulsar("ignore-com.devansh.wintest", wait=1.0)
+        wintest("resize 0 640 480", wait=0.6)
+        before = rows("Wintest")[0]
+        sh("notifyutil -p com.devansh.pulsar.retile"); time.sleep(1.0)
+        after = rows("Wintest")[0]
+        eq((after["w"], after["h"]), (before["w"], before["h"]), "an ignored window was resized")
+        pulsar("ws-y", wait=1.0)
+        ok(rows("Wintest"), "an ignored window was hidden by a workspace switch")
+        pulsar(f"ws-{WS}", wait=0.8)
+    finally:
+        pulsar("manage-com.devansh.wintest", wait=1.2)
+    ok(wait_for(lambda: rows("Wintest") and rows("Wintest")[0]["w"] >= VR()[2] - 3), "not tiled again")
+
+
+@test("back returns to the last workspace")
+def _():
+    pulsar("ws-y", wait=0.8)
+    pulsar("back", wait=0.8)
+    eq(current_workspace(), WS, "back")
+    pulsar("back", wait=0.8)
+    eq(current_workspace(), "y", "and forth")
+
+
+@test("the shortcut card opens and closes")
+def _():
+    pulsar("cheatsheet", wait=0.8)
+    ok(_window_titled("Pulsar Shortcuts"), "the card did not open")
+    pulsar("cheatsheet", wait=0.8)
+    ok(not _window_titled("Pulsar Shortcuts"), "the card did not close")
+
+
+@test("rapid switching hides every window in the end")
+def _():
+    wintest("closeall", wait=0.5)
+    wintest("open 1 500 400", wait=2.0)
+    for name in (WS, "y") * 4:
+        pulsar(f"ws-{name}", wait=0.12)
+    # An app too busy to answer is left alone for five seconds before it is asked again.
+    ok(wait_for(lambda: not rows("Wintest"), timeout=9), "a window was left on screen")
+    pulsar(f"ws-{WS}", wait=1.0)
+    close(rows("Wintest")[0]["w"], VR()[2], "and it comes back full size")

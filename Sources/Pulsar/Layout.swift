@@ -108,6 +108,59 @@ enum Layout {
         return result
     }
 
+    /// Hand leftover space (rounding, or a capped slot's surplus) to the last slots that can take
+    /// it. Never past a slot's own ceiling: the app would refuse it and the seam would reappear.
+    private static func absorb(_ lengths: [CGFloat], maximums: [CGFloat], total: CGFloat) -> [CGFloat] {
+        var out = lengths
+        var surplus = total - lengths.reduce(0, +)
+        for i in out.indices.reversed() where surplus > 0.01 {
+            let ceiling = maximums.count == out.count ? maximums[i] : .greatestFiniteMagnitude
+            let take = min(max(0, ceiling - out[i]), surplus)
+            out[i] += take
+            surplus -= take
+        }
+        return out
+    }
+
+    /// Weights for one row (or column) after the user resized some of its panes by hand.
+    ///
+    /// The dragged pane keeps exactly the length it was dragged to and the untouched ones share
+    /// what is left in their old proportions. Using the raw lengths of every pane instead lands
+    /// the divider somewhere between the old position and the chosen one, because the neighbour
+    /// still has its old length when the drag ends.
+    ///
+    /// Returns nil when nothing was resized.
+    static func weights(resizedFrom before: [CGFloat], to after: [CGFloat],
+                        resized: [Bool], total: CGFloat) -> [CGFloat]? {
+        let n = before.count
+        guard n > 1, after.count == n, resized.count == n, resized.contains(true) else { return nil }
+        var lengths = after
+        let fixed = (0..<n).filter { resized[$0] }
+        let free = (0..<n).filter { !resized[$0] }
+        if !free.isEmpty {
+            // A drag past the point where the others vanish still leaves them a usable sliver.
+            let floor = unknownMinimum * CGFloat(free.count)
+            let taken = fixed.reduce(0) { $0 + after[$1] }
+            let rest = max(total - taken, floor)
+            let old = free.reduce(0) { $0 + before[$1] }
+            guard old > 0 else { return nil }
+            for i in free { lengths[i] = before[i] / old * rest }
+            if taken + rest > total, taken > 0 {
+                for i in fixed { lengths[i] = after[i] / taken * max(total - rest, 1) }
+            }
+        }
+        return normalised(lengths)
+    }
+
+    /// Restate lengths so the smallest pane weighs 1.
+    static func normalised(_ lengths: [CGFloat]) -> [CGFloat]? {
+        guard let smallest = lengths.min(), smallest > 1 else { return nil }
+        return lengths.map { min(max($0 / smallest, 0.2), maximumWeight) }
+    }
+
+    /// One ceiling for every path that sets a weight, so a shortcut can never undo a wider drag.
+    static let maximumWeight: CGFloat = 12
+
     /// Slice `rect` into one frame per window along `orientation`, honouring minimum sizes.
     ///
     /// Positions accumulate from the leading edge, so panes never share pixels. The last pane takes
@@ -118,22 +171,9 @@ enum Layout {
                        in rect: CGRect,
                        orientation: Orientation) -> [CGRect] {
         guard !weights.isEmpty else { return [] }
-        var lengths = slice(weights: weights, minimums: minimums, maximums: maximums,
-                            total: orientation == .horizontal ? rect.width : rect.height)
-        let available = orientation == .horizontal ? rect.width : rect.height
-        let used = lengths.reduce(0, +)
-        // Absorb rounding, but never past a slot's own ceiling: giving the surplus to a capped
-        // window is what the app will refuse, and the seam reappears.
-        if used <= available, !lengths.isEmpty {
-            var surplus = available - used
-            for i in lengths.indices.reversed() where surplus > 0.01 {
-                let ceiling = maximums.count == lengths.count ? maximums[i] : .greatestFiniteMagnitude
-                let room = max(0, ceiling - lengths[i])
-                let take = min(room, surplus)
-                lengths[i] += take
-                surplus -= take
-            }
-        }
+        let total = orientation == .horizontal ? rect.width : rect.height
+        let lengths = absorb(slice(weights: weights, minimums: minimums, maximums: maximums, total: total),
+                             maximums: maximums, total: total)
 
         var out: [CGRect] = []
         out.reserveCapacity(lengths.count)
@@ -149,6 +189,15 @@ enum Layout {
         return out
     }
 
+    /// Shrink every cell by half a gap on each side. A gap never eats a pane whole.
+    static func padded(_ cells: [CGRect], gap: CGFloat) -> [CGRect] {
+        guard gap > 0 else { return cells }
+        return cells.map { cell in
+            cell.insetBy(dx: min(gap / 2, max(0, (cell.width - 1) / 2)),
+                         dy: min(gap / 2, max(0, (cell.height - 1) / 2)))
+        }
+    }
+
     /// Grid for 3+ windows: rows of columns, each axis allocated with `slice`.
     ///
     /// A single row thin enough for 7 windows puts every pane below the minimum width apps accept,
@@ -156,6 +205,7 @@ enum Layout {
     static func grid(weights: [CGFloat],
                      minWidths: [CGFloat],
                      minHeights: [CGFloat],
+                     maxWidths: [CGFloat] = [],
                      in rect: CGRect,
                      columns: Int? = nil) -> [CGRect] {
         let n = weights.count
@@ -192,13 +242,12 @@ enum Layout {
             guard start < end else { continue }
             let count = end - start
 
-            var colWidths = slice(weights: Array(weights[start..<end]),
-                                  minimums: Array(minWidths[start..<end]),
-                                  total: rect.width)
-            let colUsed = colWidths.reduce(0, +)
-            if colUsed <= rect.width, !colWidths.isEmpty {
-                colWidths[colWidths.count - 1] += rect.width - colUsed
-            }
+            let ceilings = maxWidths.count == n ? Array(maxWidths[start..<end]) : []
+            let colWidths = absorb(slice(weights: Array(weights[start..<end]),
+                                         minimums: Array(minWidths[start..<end]),
+                                         maximums: ceilings,
+                                         total: rect.width),
+                                   maximums: ceilings, total: rect.width)
 
             var x = rect.minX
             for i in 0..<count {

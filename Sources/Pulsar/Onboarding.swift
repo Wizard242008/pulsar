@@ -35,11 +35,15 @@ extension Controller {
     /// A running process keeps the Accessibility answer it started with, so a freshly granted
     /// permission needs a relaunch before tiling can begin.
     @objc func relaunchApp() {
+        // Wait for this process to go before opening the next one. Started side by side, the new
+        // copy gives up after two seconds if the old one is still putting windows back, and then
+        // neither is running.
+        let pid = ProcessInfo.processInfo.processIdentifier
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", Bundle.main.bundlePath]
-        try? task.run()
-        task.waitUntilExit()
+        task.executableURL = URL(fileURLWithPath: "/bin/bash")
+        task.arguments = ["-c", "for _ in $(seq 1 100); do kill -0 \(pid) 2>/dev/null || break; sleep 0.1; done; exec /usr/bin/open \"$0\"",
+                          Bundle.main.bundlePath]
+        guard (try? task.run()) != nil else { return }
         NSApp.terminate(nil)
     }
 
@@ -56,7 +60,7 @@ extension Controller {
         if !force, UserDefaults.standard.bool(forKey: "onboardingCompleted") { return }
 
         let width: CGFloat = 560
-        let height: CGFloat = 470
+        let height: CGFloat = 560
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable],
                               backing: .buffered, defer: false)
@@ -145,13 +149,20 @@ extension Controller {
         onboardingSkip = skip
         onboardingDots = dots
         onboardingStep = 0
+        tourDone = []
         renderOnboardingStep()
 
         // Live permission state: the switch in System Settings is one click away, and the whole
         // point is that it be acknowledged without a relaunch of the tutorial.
+        onboardingTrusted = AXIsProcessTrusted()
         onboardingTimer?.invalidate()
         onboardingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.onboardingWindow?.isVisible == true else { return }
+            // Only when the answer changed: rebuilding every second dropped clicks and focus.
+            let trusted = AXIsProcessTrusted()
+            guard trusted != self.onboardingTrusted else { return }
+            self.onboardingTrusted = trusted
+            if trusted { self.refresh() }
             if self.onboardingStep == 1 { self.renderOnboardingStep() }
         }
 
@@ -184,9 +195,32 @@ extension Controller {
         if AXIsProcessTrusted() { refresh() }
     }
 
+    /// Tick off a practice item when its shortcut is pressed during the tour.
+    func tourDid(_ task: TourTask) {
+        guard onboardingWindow != nil, onboardingStep == 2, tourDone.insert(task).inserted else { return }
+        renderOnboardingStep()
+    }
+
+    /// Opened straight from the disk image, or from the read-only copy macOS makes of an app still
+    /// in quarantine: updates, login start and the permission would all attach to a path that
+    /// disappears. Returns false when the user chose to quit and install it properly.
+    static func confirmLocation() -> Bool {
+        let path = Bundle.main.bundlePath
+        guard path.hasSuffix(".app"), path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/") else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Move Pulsar to Applications first"
+        alert.informativeText = "Drag Pulsar into your Applications folder and open it from there. Run from here, it would lose its permission and could not update itself."
+        alert.addButton(withTitle: "Quit and Open Applications")
+        alert.addButton(withTitle: "Run Anyway")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return true }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+        return false
+    }
+
     static let onboardingSteps = 4
 
-    private func renderOnboardingStep() {
+    func renderOnboardingStep() {
         guard let body = onboardingBody, let next = onboardingNext,
               let back = onboardingBack, let dots = onboardingDots else { return }
         body.subviews.forEach { $0.removeFromSuperview() }
@@ -203,7 +237,7 @@ extension Controller {
         case 0:
             rows.append(paragraph("Pulsar runs from the menu bar and does three things:"))
             rows.append(bullet("Every window on a workspace is tiled to fill the screen — nothing overlaps."))
-            rows.append(bullet("Each letter is a workspace. ⌥a, ⌥b, ⌥t… switch between them instantly."))
+            rows.append(bullet("Each number and letter is a workspace. \(modifierGlyph)1, \(modifierGlyph)2, \(modifierGlyph)T… switch between them instantly."))
             rows.append(bullet("Windows stay where you put them, even across sleep and updates."))
             rows.append(paragraph("Next: one permission, then the keys."))
         case 1:
@@ -222,7 +256,7 @@ extension Controller {
             rows.append(spacer(8))
 
             if trusted {
-                rows.append(paragraph("macOS applies a new permission only to processes started after it was granted. If windows are not tiling yet, relaunch Pulsar — this button does it and brings you back."))
+                rows.append(paragraph("Your windows are being tiled now. If nothing moved, relaunch Pulsar with this button."))
                 let relaunch = NSButton(title: "Relaunch Pulsar", target: self, action: #selector(relaunchApp))
                 relaunch.bezelStyle = .rounded
                 rows.append(relaunch)
@@ -231,7 +265,7 @@ extension Controller {
                 rows.append(numbered("1.  Click the button below. It opens Privacy & Security → Accessibility directly."))
                 rows.append(numbered("2.  If Pulsar is not in the list, choose + and pick /Applications/Pulsar.app."))
                 rows.append(numbered("3.  Turn the switch next to Pulsar on."))
-                rows.append(numbered("4.  Come back here — this line turns green by itself — then relaunch when Pulsar asks."))
+                rows.append(numbered("4.  Come back here — this line turns green and tiling starts by itself."))
                 rows.append(spacer(6))
                 let open = NSButton(title: "Open Accessibility Settings…", target: self, action: #selector(openAccessibilityPane))
                 open.bezelStyle = .rounded
@@ -240,26 +274,38 @@ extension Controller {
             }
             rows.append(paragraph("Pulsar needs no Screen Recording, no Full Disk Access and no admin password. Accessibility is the only one."))
         case 2:
-            rows.append(paragraph("Hold ⌥ (Option) for everything. Letters are workspaces; the same letters with Shift move windows."))
-            let grid = NSGridView(views: [
-                [keyCell("⌥ H J K L"), labelCell("focus left / down / up / right")],
-                [keyCell("⌥ ⇧ H J K L"), labelCell("move the focused window that way")],
-                [keyCell("⌥ A … Z"), labelCell("jump to a workspace")],
-                [keyCell("⌥ ⇧ A … Z"), labelCell("send the focused window there")],
-                [keyCell("⌥ − / ⌥ ="), labelCell("shrink / grow its share of the screen")],
-                [keyCell("⌥ /"), labelCell("stack the workspace vertically or side by side")],
-            ])
-            grid.rowSpacing = 6
-            grid.columnSpacing = 14
-            grid.column(at: 0).xPlacement = .trailing
-            rows.append(grid)
-            rows.append(spacer(10))
-            rows.append(paragraph("Workspaces are independent: each keeps its own windows, and switching is instant because other desktops' windows are simply parked off-screen."))
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: ["Option ⌥", "Control ⌃", "Command ⌘", "Control + Option ⌃⌥"])
+            popup.selectItem(at: Self.modifierNames.firstIndex(of: hotkeyModifierName) ?? 0)
+            popup.target = self
+            popup.action = #selector(settingsModifierChanged(_:))
+            let choose = NSStackView(views: [labelCell("Every shortcut starts with:"), popup])
+            choose.spacing = 8
+            rows.append(choose)
+            if hotkeyModifierName == "option" {
+                rows.append(paragraph("If you type accents or symbols with Option, choose Control + Option instead."))
+            }
+            rows.append(shortcutGrid(size: 12))
+            rows.append(spacer(4))
+            rows.append(paragraph("Try them now. Each line ticks when you press it:"))
+            for task in TourTask.allCases {
+                let done = tourDone.contains(task)
+                let label = NSTextField(labelWithString: (done ? "✓  " : "○  ") + task.prompt(modifierGlyph))
+                label.font = .systemFont(ofSize: 12.5, weight: done ? .medium : .regular)
+                label.textColor = done ? .systemGreen : .labelColor
+                rows.append(label)
+            }
         default:
             rows.append(paragraph("That's it — Pulsar is running in the menu bar (the star glyph), and your windows are already tiled."))
+            rows.append(bullet("Forgot a shortcut? \(modifierGlyph)⇧/ shows them all."))
+            rows.append(bullet("Prefer some space between windows, or an app left out of the layout? Both are in the menu and Settings."))
             rows.append(bullet("Reopen this guide any time from the menu: Getting Started…"))
             rows.append(bullet("Change the modifier, restore behaviour or turn off update notes in Settings… (⌘,)."))
             rows.append(bullet("If something looks wrong, Settings → Show Log, or check the menu's status line."))
+            let login = NSButton(checkboxWithTitle: "Open Pulsar at login", target: self,
+                                 action: #selector(settingsToggleLogin(_:)))
+            login.state = LoginItem.isEnabled ? .on : .off
+            rows.append(login)
             if !trusted {
                 rows.append(paragraph("Accessibility is still off, so tiling will not start until it is granted."))
             }
@@ -303,15 +349,24 @@ extension Controller {
         view.heightAnchor.constraint(equalToConstant: height).isActive = true
         return view
     }
-    private func keyCell(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
-        return label
-    }
     private func labelCell(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 12)
         label.textColor = .secondaryLabelColor
         return label
+    }
+}
+
+/// What the tour asks a new user to press.
+enum TourTask: CaseIterable {
+    case workspace, back, focus, cheatSheet
+
+    func prompt(_ modifier: String) -> String {
+        switch self {
+        case .workspace:  return "\(modifier) 2 — go to workspace 2 (your windows wait on this one)"
+        case .back:       return "\(modifier) ` — come back"
+        case .focus:      return "\(modifier) L — focus the window on the right"
+        case .cheatSheet: return "\(modifier) ⇧ / — show the shortcut card, and again to hide it"
+        }
     }
 }
