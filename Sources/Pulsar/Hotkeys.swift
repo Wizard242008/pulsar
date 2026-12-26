@@ -27,7 +27,12 @@ final class Hotkeys {
         let hotKeyID = EventHotKeyID(signature: Hotkeys.signature, id: id)
         let status = RegisterEventHotKey(UInt32(key.code), modifiers, hotKeyID,
                                          GetApplicationEventTarget(), 0, &ref)
-        if status == noErr, let ref { refs.append(ref) }
+        if status == noErr, let ref {
+            refs.append(ref)
+        } else {
+            // Another app owns the combination. Silent failure looked like Pulsar ignoring the key.
+            log("hotkey not available: key code \(key.code), modifiers \(modifiers), error \(status)")
+        }
     }
 
     /// Unregister everything so the bindings can be rebuilt with a new modifier.
@@ -96,9 +101,4 @@ struct Key {
         1: kVK_ANSI_1, 2: kVK_ANSI_2, 3: kVK_ANSI_3, 4: kVK_ANSI_4, 5: kVK_ANSI_5,
         6: kVK_ANSI_6, 7: kVK_ANSI_7, 8: kVK_ANSI_8, 9: kVK_ANSI_9,
     ]
-}
-
-enum Mod {
-    static let option = UInt32(optionKey)
-    static let optionShift = UInt32(optionKey | shiftKey)
 }

@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13+">
   <img src="https://img.shields.io/badge/Apple%20silicon-arm64-blue" alt="Apple silicon">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
-  <img src="https://img.shields.io/badge/version-2.2.0-lightgrey" alt="2.2.0">
+  <img src="https://img.shields.io/badge/version-2.3.0-lightgrey" alt="2.3.0">
 </p>
 
 ---
@@ -53,7 +53,8 @@ permission it needs, the keys, and how to get back to the guide later. The tour 
 never again on relaunch or after an update — reopen it any time from the menu with **Getting
 Started…**, or from **Settings → Show the Guided Tour…**.
 
-After that it starts at login through `~/Library/LaunchAgents/com.devansh.pulsar.plist`.
+To have it start by itself, turn on **Open Pulsar at login** in the last step of the tour or in
+Settings.
 
 > The app is signed with a self-signed certificate rather than notarised by Apple. On first launch
 > macOS may say it cannot verify the developer: right-click the app and choose **Open** once, or run
@@ -120,7 +121,8 @@ window.
 | Follow an app to its workspace | clicking an app jumps to the workspace holding its window |
 | Focus follows mouse | hovering focuses a window, and entering a workspace focuses the pane under the pointer |
 | Restore my layout at launch | windows return to their workspaces on launch; off means everything starts on one |
-| Modifier for all shortcuts | moves the whole scheme from `alt` to `control` or `command`, applied immediately; the Hotkeys menu updates to match |
+| Modifier for all shortcuts | moves the whole scheme from `alt` to `control`, `command` or `control`+`option`, applied immediately; the Hotkeys menu updates to match |
+| Open Pulsar at login | adds Pulsar to the system's login items |
 | Check for Updates | runs an update check on demand |
 | Show Log | opens `~/Library/Logs/Pulsar.log` |
 | Report a Bug… | copies diagnostics to the clipboard and opens the bug report form |
@@ -161,7 +163,7 @@ The current workspace, the layout direction, each window's size and its workspac
 
 Pulsar checks GitHub Releases once a day in the background; **Check for Updates…** checks on demand.
 
-**Install Update** downloads the DMG, replaces the app in `/Applications`, clears the quarantine
+**Install Update** downloads the DMG, checks that it is signed by the same developer, replaces the app in `/Applications`, clears the quarantine
 flag and relaunches. **Release Notes** opens the GitHub page instead. Accessibility permission is
 kept across updates, because the bundle identifier and signing certificate do not change.
 
@@ -188,7 +190,7 @@ Both are also in **Settings → General**. For timing or layout problems, the lo
 The log is at `~/Library/Logs/Pulsar.log`. The line that explains most problems:
 
 ```
-pulsar: refresh ws=b tracked=5 onScreen=5 trusted=true
+2026-12-25 21:12:03.120 pulsar: refresh ws=b tracked=5 onScreen=5 trusted=true
 ```
 
 `trusted=false` means the Accessibility permission is missing or was reset.
@@ -234,10 +236,15 @@ swiftc -O -swift-version 5 -target arm64-apple-macos13.0 Sources/Pulsar/*.swift 
 | `Sources/Pulsar/Onboarding.swift` | first-run tour, permission deep link and relaunch |
 | `Sources/Pulsar/WhatsNew.swift` | post-update notes, read from `Resources/CHANGELOG.md` |
 | `Sources/Pulsar/Update.swift` | release check and install |
+| `Sources/Pulsar/LoginItem.swift` | starting at login |
+| `Sources/Pulsar/Log.swift` | background log writer |
 | `Sources/Pulsar/Feedback.swift` | bug report, feature request and diagnostics |
 | `Sources/Pulsar/Debug.swift` | development hooks driven by `notifyutil` |
 | `Tools/makeicon` | draws the app icon at every iconset size |
 | `Tools/wmpeek` | reads window geometry without Accessibility |
+
+`python3 tests/run.py --layout` runs the layout tests without touching any window. Without the flag
+the full suite runs: it restarts Pulsar and opens test windows.
 
 ## License
 

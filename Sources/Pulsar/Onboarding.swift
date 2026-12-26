@@ -35,11 +35,15 @@ extension Controller {
     /// A running process keeps the Accessibility answer it started with, so a freshly granted
     /// permission needs a relaunch before tiling can begin.
     @objc func relaunchApp() {
+        // Wait for this process to go before opening the next one. Started side by side, the new
+        // copy gives up after two seconds if the old one is still putting windows back, and then
+        // neither is running.
+        let pid = ProcessInfo.processInfo.processIdentifier
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", Bundle.main.bundlePath]
-        try? task.run()
-        task.waitUntilExit()
+        task.executableURL = URL(fileURLWithPath: "/bin/bash")
+        task.arguments = ["-c", "for _ in $(seq 1 100); do kill -0 \(pid) 2>/dev/null || break; sleep 0.1; done; exec /usr/bin/open \"$0\"",
+                          Bundle.main.bundlePath]
+        guard (try? task.run()) != nil else { return }
         NSApp.terminate(nil)
     }
 
@@ -149,9 +153,14 @@ extension Controller {
 
         // Live permission state: the switch in System Settings is one click away, and the whole
         // point is that it be acknowledged without a relaunch of the tutorial.
+        onboardingTrusted = AXIsProcessTrusted()
         onboardingTimer?.invalidate()
         onboardingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.onboardingWindow?.isVisible == true else { return }
+            // Only when the answer changed: rebuilding every second dropped clicks and focus.
+            let trusted = AXIsProcessTrusted()
+            guard trusted != self.onboardingTrusted else { return }
+            self.onboardingTrusted = trusted
             if self.onboardingStep == 1 { self.renderOnboardingStep() }
         }
 
@@ -260,6 +269,10 @@ extension Controller {
             rows.append(bullet("Reopen this guide any time from the menu: Getting Started…"))
             rows.append(bullet("Change the modifier, restore behaviour or turn off update notes in Settings… (⌘,)."))
             rows.append(bullet("If something looks wrong, Settings → Show Log, or check the menu's status line."))
+            let login = NSButton(checkboxWithTitle: "Open Pulsar at login", target: self,
+                                 action: #selector(settingsToggleLogin(_:)))
+            login.state = LoginItem.isEnabled ? .on : .off
+            rows.append(login)
             if !trusted {
                 rows.append(paragraph("Accessibility is still off, so tiling will not start until it is granted."))
             }

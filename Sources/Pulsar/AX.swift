@@ -35,18 +35,6 @@ enum AX {
         copy(el, name) as? [AXUIElement]
     }
 
-    static func point(_ el: AXUIElement, _ name: CFString) -> CGPoint? {
-        guard let v = copy(el, name), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
-        var out = CGPoint.zero
-        return AXValueGetValue(v as! AXValue, .cgPoint, &out) ? out : nil
-    }
-
-    static func size(_ el: AXUIElement, _ name: CFString) -> CGSize? {
-        guard let v = copy(el, name), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
-        var out = CGSize.zero
-        return AXValueGetValue(v as! AXValue, .cgSize, &out) ? out : nil
-    }
-
     // MARK: - attribute writes
 
     @discardableResult
@@ -78,41 +66,84 @@ enum AX {
     ///
     /// Some apps (notably ones with their own layout engines) only accept one order, so if the
     /// first attempt doesn't take, the opposite order is tried once before giving up.
-    static func setFrame(_ el: AXUIElement, _ frame: CGRect) {
+    ///
+    /// A window coming back from its parking spot already has the right size. Resizing makes the
+    /// app lay out and redraw itself, so the size is only written when it differs: that is most of
+    /// the cost of a workspace switch.
+    ///
+    /// Returns where the window ended up, so the caller does not have to ask again.
+    @discardableResult
+    static func setFrame(_ el: AXUIElement, _ frame: CGRect, from current: CGRect? = nil) -> CGRect? {
         setPosition(el, frame.origin)
-        setSize(el, frame.size)
-        if let actual = currentFrame(el), actual != frame {
-            setSize(el, frame.size)
-            setPosition(el, frame.origin)
+        if let current, sameSize(current.size, frame.size) {
+            let actual = currentFrame(el)
+            if let actual, sameSize(actual.size, frame.size), sameOrigin(actual.origin, frame.origin) { return actual }
         }
+        setSize(el, frame.size)
+        let actual = currentFrame(el)
+        // Within a point is a match: fractional panes are always rounded by the window server.
+        if let actual, sameSize(actual.size, frame.size), sameOrigin(actual.origin, frame.origin) { return actual }
+        setSize(el, frame.size)
+        setPosition(el, frame.origin)
+        return currentFrame(el) ?? actual
+    }
+
+    private static func sameSize(_ a: CGSize, _ b: CGSize) -> Bool {
+        abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+    }
+    private static func sameOrigin(_ a: CGPoint, _ b: CGPoint) -> Bool {
+        abs(a.x - b.x) <= 1 && abs(a.y - b.y) <= 1
+    }
+
+    // MARK: - running queries side by side
+
+    /// Run `body` for every index at once and return the results in order.
+    ///
+    /// Accessibility calls spend their time waiting for another process, so asking twenty apps one
+    /// after another costs the sum of their delays while asking them together costs only the
+    /// slowest. `body` must touch nothing but the element it is given: all bookkeeping stays on the
+    /// main thread.
+    static func concurrently<T>(_ count: Int, _ body: (Int) -> T) -> [T] {
+        if count < 2 { return (0..<count).map(body) }
+        var results = [T?](repeating: nil, count: count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: count) { i in
+            let value = body(i)
+            lock.lock()
+            results[i] = value
+            lock.unlock()
+        }
+        return results.map { $0! }
     }
 
     // MARK: - windows
 
+    /// How long one query may block. The default is several seconds; a sweep touches every app, so
+    /// a hung one would freeze the window manager. Failing fast is safe because silence is never
+    /// read as "the windows are gone" (see `scan`).
+    static let timeout: Float = 0.5
+
     static func appElement(_ pid: pid_t) -> AXUIElement {
         let app = AXUIElementCreateApplication(pid)
-        // A hung app blocks the caller for the default two seconds on every attribute read, and a
-        // sweep touches twenty-odd apps: one unresponsive app made a whole refresh take 3.9 s.
-        // Failing fast is the better trade — a window that cannot answer is left alone and retried
-        // on the next pass, instead of freezing the window manager.
-        AXUIElementSetMessagingTimeout(app, 1.0)
+        AXUIElementSetMessagingTimeout(app, timeout)
         return app
     }
 
-    /// Same bound, applied to an element obtained from another process.
-    static func boundMessaging(_ el: AXUIElement, seconds: Float = 1.0) {
-        AXUIElementSetMessagingTimeout(el, seconds)
+    /// Everything a sweep wants to know about one window.
+    struct Snapshot {
+        let el: AXUIElement
+        let title: String
+        let frame: CGRect?
+        let focused: Bool
+        let fullScreen: Bool
     }
 
-    /// Standard, visible, resizable-ish windows of one app.
-    ///
-    /// Filtering happens once per refresh instead of per layout pass, because the only expensive
-    /// part is crossing the process boundary — and that we cannot avoid, only amortise.
+    /// Standard windows of one app. Unanswered counts as none; for diagnostics only.
     static func windows(of pid: pid_t) -> [AXUIElement] {
-        windowsAnswered(of: pid) ?? []
+        (scan(pid) ?? []).map(\.el)
     }
 
-    /// The same list, but nil when the app never answered.
+    /// The app's standard, movable, un-minimised windows — or nil when the app never answered.
     ///
     /// The difference matters more than it looks. An empty answer from an app that *did* respond
     /// means its windows are closed. A failed `AXUIElementCopyAttributeValue` means the
@@ -120,36 +151,42 @@ enum AX {
     /// Space change, on every full-screen animation, and when a phone call takes over the display.
     /// Reading that silence as "every window closed" emptied the store, and every window was then
     /// re-adopted onto whichever workspace was current: all desktops collapsed into one.
-    static func windowsAnswered(of pid: pid_t) -> [AXUIElement]? {
-        let app = appElement(pid)
-        guard let raw = elements(app, kAXWindowsAttribute as CFString) else { return nil }
-        var out: [AXUIElement] = []
+    ///
+    /// All attributes come back in one exchange per window. Asking for them separately was five
+    /// round trips per window on every sweep. Safe to call off the main thread.
+    ///
+    /// `known` holds the windows already managed: they passed the movability check once, and that
+    /// check is a round trip of its own.
+    static func scan(_ pid: pid_t, known: Set<CFHashCode> = []) -> [Snapshot]? {
+        guard let raw = elements(appElement(pid), kAXWindowsAttribute as CFString) else { return nil }
+        let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXMinimizedAttribute, kAXTitleAttribute,
+                      kAXPositionAttribute, kAXSizeAttribute, kAXFocusedAttribute, "AXFullScreen"] as CFArray
+        var out: [Snapshot] = []
         out.reserveCapacity(raw.count)
         for w in raw {
-            // Role, subrole and minimised state in one exchange. Only the settability check
-            // below still needs a call of its own (it is not an attribute value).
-            let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXMinimizedAttribute] as CFArray
+            AXUIElementSetMessagingTimeout(w, timeout)
             var rawAttrs: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(w, wanted, AXCopyMultipleAttributeOptions(), &rawAttrs) == .success,
-                  let attrs = rawAttrs as? [CFTypeRef], attrs.count == 3 else { continue }
+            let status = AXUIElementCopyMultipleAttributeValues(w, wanted, AXCopyMultipleAttributeOptions(), &rawAttrs)
+            // The app stopped answering half way through. A partial list would read as "the other
+            // windows closed", so the whole answer is withdrawn.
+            if status == .cannotComplete { return nil }
+            guard status == .success, let attrs = rawAttrs as? [CFTypeRef], attrs.count == 8 else { continue }
             guard (attrs[0] as? String) == kAXWindowRole as String else { continue }
             if let sub = attrs[1] as? String, sub != kAXStandardWindowSubrole as String { continue }
-            if let mini = attrs[2] as? NSNumber, mini.boolValue { continue }
+            if (attrs[2] as? NSNumber)?.boolValue == true { continue }
             // A window we cannot move is a window we should not tile.
-            var settable: DarwinBoolean = false
-            if AXUIElementIsAttributeSettable(w, kAXPositionAttribute as CFString, &settable) == .success,
-               !settable.boolValue { continue }
-            out.append(w)
+            if !known.contains(CFHash(w)) {
+                var settable: DarwinBoolean = false
+                if AXUIElementIsAttributeSettable(w, kAXPositionAttribute as CFString, &settable) == .success,
+                   !settable.boolValue { continue }
+            }
+            out.append(Snapshot(el: w,
+                                title: attrs[3] as? String ?? "",
+                                frame: rect(attrs[4], attrs[5]),
+                                focused: (attrs[6] as? NSNumber)?.boolValue ?? false,
+                                fullScreen: (attrs[7] as? NSNumber)?.boolValue ?? false))
         }
         return out
-    }
-
-    static func title(_ el: AXUIElement) -> String {
-        string(el, kAXTitleAttribute as CFString) ?? ""
-    }
-
-    static func isMinimized(_ el: AXUIElement) -> Bool {
-        bool(el, kAXMinimizedAttribute as CFString) ?? false
     }
 
     /// Native full-screen detection.
@@ -166,13 +203,6 @@ enum AX {
         bool(el, "AXFullScreen" as CFString) ?? false
     }
 
-    /// True when the window covers the entire screen, menu bar included. Used only to decide
-    /// whether it is safe to move a window off-screen — never to decide whether to manage it.
-    static func coversWholeScreen(_ el: AXUIElement, screen: CGRect) -> Bool {
-        guard let frame = currentFrame(el) else { return false }
-        return frame.width >= screen.width - 1 && frame.height >= screen.height - 1
-    }
-
     /// Position and size in ONE round trip.
     ///
     /// This is the hottest read in the manager: every sweep, every layout pass and every park
@@ -184,13 +214,16 @@ enum AX {
         let wanted = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
         var raw: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(el, wanted, AXCopyMultipleAttributeOptions(), &raw) == .success,
-              let values = raw as? [CFTypeRef], values.count == 2,
-              CFGetTypeID(values[0]) == AXValueGetTypeID(),
-              CFGetTypeID(values[1]) == AXValueGetTypeID() else { return nil }
+              let values = raw as? [CFTypeRef], values.count == 2 else { return nil }
+        return rect(values[0], values[1])
+    }
+
+    private static func rect(_ position: CFTypeRef, _ size: CFTypeRef) -> CGRect? {
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var p = CGPoint.zero
         var s = CGSize.zero
-        guard AXValueGetValue(values[0] as! AXValue, .cgPoint, &p),
-              AXValueGetValue(values[1] as! AXValue, .cgSize, &s) else { return nil }
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &p),
+              AXValueGetValue(size as! AXValue, .cgSize, &s) else { return nil }
         return CGRect(origin: p, size: s)
     }
 

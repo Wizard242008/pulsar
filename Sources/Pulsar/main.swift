@@ -48,6 +48,14 @@ if CommandLine.arguments.contains("--feedback-diagnostics") {
     exit(0)
 }
 
+// Check a downloaded bundle the way the updater does, without installing anything.
+if let flag = CommandLine.arguments.firstIndex(of: "--verify-update"),
+   CommandLine.arguments.count > flag + 1 {
+    let problem = Updater.signatureProblem(at: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+    print(problem ?? "ok")
+    exit(problem == nil ? 0 : 1)
+}
+
 // Render the menu-bar glyph to a PNG so its design can be inspected without screen-recording
 // permission (screencapture cannot read the display from a sandboxed shell).
 if let flag = CommandLine.arguments.firstIndex(of: "--render-glyph"),
@@ -100,6 +108,7 @@ if !duplicates().isEmpty {
     }
     if !duplicates().isEmpty {
         log("another instance is already running — exiting")
+        LogFile.flush()
         exit(0)
     }
     log("previous instance was still exiting — taking over")
@@ -124,6 +133,7 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler {
         controller.prepareForQuit()
+        LogFile.flush()
         exit(0)
     }
     source.resume()

@@ -81,6 +81,7 @@ def dump():
     if idx < 0:
         return {}, {}
     block = text[idx:]
+    block = re.sub(r"(?m)^[\d-]+ [\d:.]+ (?=pulsar:)", "", block)   # log timestamps
     apps, flat = {}, []
     current = None
     head = re.search(r"=== DUMP ws=(\S+) orientation=(\S+) tracked=(\d+)", block)
@@ -282,6 +283,16 @@ def tiles_span(rects, vr, label, tol=2):
 
 # ----------------------------------------------------------------------------- layout tier
 
+def build_layouttest():
+    """Always test the sources as they are, never a stale binary from an earlier build."""
+    src = f"{PULSAR}/Sources/Pulsar"
+    r = sh(f"mkdir -p '{BIN}' && swiftc -swift-version 5 '{PULSAR}/Tools/layouttest/main.swift' "
+           f"{src}/Layout.swift {src}/Model.swift {src}/AX.swift -o '{BIN}/layouttest'", timeout=180)
+    if r.returncode:
+        raise SystemExit("layouttest did not compile:\n" + r.stderr)
+
+
+build_layouttest()
 LAYOUT = json.loads(sh(f"{BIN}/layouttest").stdout)
 
 
@@ -595,3 +606,69 @@ def _():
     eq(g["left"]["2"], None, "left of the bottom-left pane is nothing (no wrap)")
     eq(g["up"]["2"], 0, "up from bottom-left is top-left")
     eq(g["up"]["3"], 1, "up from bottom-right is top-right")
+
+
+# ---- layout: capped panes in a grid
+@test("grid_with_a_capped_app_fills_the_row", "layout")
+def _():
+    f = check_frames("gridCapped", 4, 1680 * 2, 1019)
+    eq(round(f[1]["w"]), 500, "the capped window keeps its ceiling")
+    close(f[0]["w"], 1180, "its neighbour takes the surplus")
+    close(f[2]["w"], 840, "the other row is untouched")
+
+
+# ---- a size set by hand
+@test("drag_keeps_the_exact_width", "layout")
+def _():
+    # Regression: weighing both panes by their raw widths put the divider at 913, not at 1000.
+    f = check_frames("dragTwo", 2, 1680, 500)
+    close(f[0]["w"], 1000, "dragged pane")
+    f = check_frames("dragSecond", 2, 1680, 500)
+    close(f[1]["w"], 500, "dragged second pane")
+
+
+@test("drag_shares_the_rest_in_proportion", "layout")
+def _():
+    f = check_frames("dragThree", 3, 1680, 500)
+    close(f[0]["w"], 600, "dragged pane")
+    close(f[1]["w"] / f[2]["w"], 800 / 480, "untouched panes keep their ratio", tol=0.02)
+
+
+@test("drag_past_the_edge_leaves_the_other_pane", "layout")
+def _():
+    f = check_frames("dragTooFar", 2, 1680, 500)
+    ok(f[1]["w"] >= 44, f"the other pane was squeezed to {f[1]['w']}")
+
+
+@test("no_drag_changes_nothing", "layout")
+def _(): eq(case("dragNone"), [], "weights without a drag")
+
+
+# ---- limits learned from apps
+@test("limits_need_two_sightings", "layout")
+def _():
+    l = LAYOUT["limits"]
+    eq(l["min.afterOne"], -1, "one sighting is not enough")
+    eq(l["min.afterTwo"], 660, "two agreeing sightings are")
+    eq(l["max.afterTwo"], 757, "same for a maximum")
+    eq(l["max.animation"], -1, "two different readings are an animation")
+
+
+@test("known_limits_do_not_trigger_another_pass", "layout")
+def _():
+    l = LAYOUT["limits"]
+    eq((l["min.first"], l["min.knownIsNotNews"], l["max.knownIsNotNews"]), (1, 0, 0), "news flags")
+    eq(l["min.stillLearning"], 0, "nothing pending once known")
+
+
+@test("wrong_limits_are_unlearned", "layout")
+def _():
+    l = LAYOUT["limits"]
+    eq(l["min.corrected"], 500, "a smaller sighting lowers the minimum")
+    eq(l["max.disproved"], -1, "a wider sighting removes the maximum")
+
+
+@test("workspace_names_are_validated", "layout")
+def _():
+    good = {k for k, v in LAYOUT["workspaceNames"].items() if v}
+    eq(good, {"1", "9", "a", "z"}, "reachable workspaces")

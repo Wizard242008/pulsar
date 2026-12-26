@@ -742,7 +742,7 @@ def _():
         pulsar("menudump", wait=1.2)
         block = open(LOG, errors="ignore").read()
         start = block.rfind("debug command: menudump")
-        return [l for l in block[start:].splitlines() if re.match(r"pulsar:\s{2,}\S", l)]
+        return [l for l in block[start:].splitlines() if re.match(r"[\d-]+ [\d:.]+ pulsar:\s{2,}\S", l)]
     first = len(menu_items())
     second = len(menu_items())
     eq(second, first, "menu item count drifted between openings")

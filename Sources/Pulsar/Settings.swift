@@ -128,6 +128,9 @@ extension Controller {
         add(option("Restore my layout at launch", on: restoreOnLaunch,
                    action: #selector(settingsToggleRestore),
                    note: "Puts windows back on their workspaces and reopens the workspace you were using."), spacingAfter: 10)
+        add(option("Open Pulsar at login", on: LoginItem.isEnabled,
+                   action: #selector(settingsToggleLogin(_:)),
+                   note: "Starts tiling as soon as you log in."), spacingAfter: 10)
         let whatsNewOn = UserDefaults.standard.object(forKey: "showWhatsNew") == nil
             || UserDefaults.standard.bool(forKey: "showWhatsNew")
         add(option("Show what's new after an update", on: whatsNewOn,
@@ -140,10 +143,11 @@ extension Controller {
         let modifierRow = NSView()
         let modifierLabel = NSTextField(labelWithString: "Modifier for all shortcuts")
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: ["Option ⌥", "Control ⌃", "Command ⌘"])
+        popup.addItems(withTitles: ["Option ⌥", "Control ⌃", "Command ⌘", "Control + Option ⌃⌥"])
         switch hotkeyModifierName {
         case "control": popup.selectItem(at: 1)
         case "command": popup.selectItem(at: 2)
+        case "control-option": popup.selectItem(at: 3)
         default: popup.selectItem(at: 0)
         }
         popup.target = self
@@ -163,7 +167,7 @@ extension Controller {
         add(modifierRow, spacingAfter: 6)
 
         let modifierNote = NSTextField(wrappingLabelWithString:
-            "Applies to focus, move, resize, layout and workspace shortcuts. Shift is added for the “move” variants.")
+            "Applies to focus, move, resize, layout and workspace shortcuts. Shift is added for the “move” variants. Command replaces everyday shortcuts such as ⌘C, ⌘V and ⌘Q in every app; Control + Option conflicts with the least.")
         modifierNote.font = .systemFont(ofSize: 11)
         modifierNote.textColor = .secondaryLabelColor
         add(modifierNote, spacingAfter: 8)
@@ -241,6 +245,13 @@ extension Controller {
         UserDefaults.standard.set(sender.state == .on, forKey: "showWhatsNew")
     }
 
+    @objc func settingsToggleLogin(_ sender: NSButton) {
+        if let problem = LoginItem.set(sender.state == .on) {
+            alert("Couldn’t change the login item", problem)
+        }
+        sender.state = LoginItem.isEnabled ? .on : .off
+    }
+
     @objc func settingsCheckPermission() {
         // Rebuild the window so the status line and buttons reflect the current answer.
         settingsWindow?.close()
@@ -264,7 +275,7 @@ extension Controller {
     }
 
     @objc func settingsModifierChanged(_ sender: NSPopUpButton) {
-        let names = ["option", "control", "command"]
+        let names = ["option", "control", "command", "control-option"]
         let name = names[max(0, min(sender.indexOfSelectedItem, names.count - 1))]
         UserDefaults.standard.set(name, forKey: "hotkeyModifier")
         reRegisterHotkeys()
@@ -295,12 +306,32 @@ extension Controller {
     }
 
     /// Checked once a day in the background; never blocks launch.
+    ///
+    /// Checking only at launch meant an app that stays open for weeks never checked again. The
+    /// system scheduler picks a quiet moment, so this adds no timer of our own.
+    func startUpdateSchedule() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            self?.autoCheckForUpdates()
+        }
+        let activity = NSBackgroundActivityScheduler(identifier: "com.devansh.pulsar.updatecheck")
+        activity.repeats = true
+        activity.interval = 6 * 60 * 60
+        activity.qualityOfService = .background
+        activity.schedule { [weak self] done in
+            DispatchQueue.main.async { self?.autoCheckForUpdates() }
+            done(.finished)
+        }
+        updateActivity = activity
+    }
+
     func autoCheckForUpdates() {
         let defaults = UserDefaults.standard
         let last = defaults.double(forKey: "lastUpdateCheck")
         guard Date().timeIntervalSince1970 - last > 86_400 else { return }
-        defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
         Updater.check { [weak self] result in
+            // Being offline is not a check; leave the date alone so the next chance is taken.
+            if case .failed = result { return }
+            defaults.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
             if case .available(let release) = result { self?.present(release) }
         }
     }
@@ -328,7 +359,13 @@ extension Controller {
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             Updater.install(release) { [weak self] error in
-                if let error { self?.alert("Update failed", error) }
+                if let error {
+                    self?.alert("Update failed", error)
+                } else {
+                    // The installer waits for this process before it swaps the app and reopens it.
+                    log("update: installing \(release.version), quitting")
+                    NSApp.terminate(nil)
+                }
             }
         case .alertSecondButtonReturn:
             if let url = release.pageURL { NSWorkspace.shared.open(url) }

@@ -9,7 +9,13 @@ import time
 import traceback
 
 import suite as S
-import live  # noqa: F401  — registers the live tests on import
+
+# `--layout` runs only the pure geometry tests: no window is touched and Pulsar is not restarted.
+LAYOUT_ONLY = "--layout" in sys.argv
+if LAYOUT_ONLY:
+    sys.argv.remove("--layout")
+else:
+    import live  # noqa: F401  — registers the live tests on import
 
 BIN = S.BIN
 LOG = S.LOG
@@ -29,7 +35,22 @@ def restore(path):
     S.restart(3.0)
 
 
+def run_layout():
+    failed = 0
+    tests = [t for t in S.TESTS if t[1] == "layout"]
+    for name, _tier, fn in tests:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  [FAIL] {name}: {e}")
+    print(f"{len(tests) - failed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
 def main():
+    if LAYOUT_ONLY:
+        return run_layout()
     only = sys.argv[1] if len(sys.argv) > 1 else None
     backup = snapshot()
     print(f"defaults backed up to {backup}")

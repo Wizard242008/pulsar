@@ -21,17 +21,6 @@ extension Controller {
         win.app.bundleIdentifier ?? "unknown"
     }
 
-    /// Where this window belonged last time, by its exact key only.
-    ///
-    /// Used for windows discovered in the settling window after launch. It deliberately does *not*
-    /// fall back to the app's workspace: a brand-new window opened during that window should stay
-    /// where the user is, and only a window we have actually seen before has a real home.
-    func savedWindowWorkspace(for win: Win) -> String? {
-        guard restoreOnLaunch else { return nil }
-        let byTitle = UserDefaults.standard.dictionary(forKey: "windowWorkspaces") as? [String: String]
-        return byTitle?[windowKey(win)]
-    }
-
     /// Where this window belonged last time.
     ///
     /// Window titles drift constantly — a Slack channel, an unread count, a browser tab — so an
@@ -42,10 +31,10 @@ extension Controller {
         guard restoreOnLaunch else { return nil }
         let defaults = UserDefaults.standard
         let byTitle = defaults.dictionary(forKey: "windowWorkspaces") as? [String: String]
-        if let hit = byTitle?[windowKey(win)] { return hit }
+        if let hit = byTitle?[windowKey(win)], Store.isWorkspaceName(hit) { return hit }
 
         let byApp = defaults.dictionary(forKey: "appWorkspaces") as? [String: String]
-        return byApp?[appKey(win)]
+        return byApp?[appKey(win)].flatMap { Store.isWorkspaceName($0) ? $0 : nil }
     }
 
     /// The size the user last gave this window, if any.
@@ -70,7 +59,7 @@ extension Controller {
             restoreOnLaunch = restore
         }
         if restoreOnLaunch {
-            if let workspace = defaults.string(forKey: "currentWorkspace"), !workspace.isEmpty {
+            if let workspace = defaults.string(forKey: "currentWorkspace"), Store.isWorkspaceName(workspace) {
                 store.current = workspace
             }
             if defaults.string(forKey: "orientation") == "v" {
@@ -178,21 +167,18 @@ extension Controller {
         if let h = heights[bundleId] { store.minHeight[win.hash] = CGFloat(h) }
     }
 
-    func persistMinimum(app: NSRunningApplication, width: CGFloat?, height: CGFloat?) {
-        guard let bundleId = app.bundleIdentifier else { return }
+    /// Remember a window's minimums for its app, writing only when they changed.
+    func persistMinimum(for win: Win) {
+        guard let bundleId = win.app.bundleIdentifier else { return }
         let defaults = UserDefaults.standard
-        if let width {
-            var widths = defaults.dictionary(forKey: "appMinWidths") as? [String: Double] ?? [:]
-            widths[bundleId] = Double(width)
-            defaults.set(widths, forKey: "appMinWidths")
-        }
-        if let height {
-            var heights = defaults.dictionary(forKey: "appMinHeights") as? [String: Double] ?? [:]
-            heights[bundleId] = Double(height)
-            defaults.set(heights, forKey: "appMinHeights")
+        for (key, value) in [("appMinWidths", store.minWidth[win.hash]), ("appMinHeights", store.minHeight[win.hash])] {
+            guard let value else { continue }
+            var saved = defaults.dictionary(forKey: key) as? [String: Double] ?? [:]
+            guard saved[bundleId] != Double(value) else { continue }
+            saved[bundleId] = Double(value)
+            defaults.set(saved, forKey: key)
+            log("\(key == "appMinWidths" ? "min width" : "min height") learned: "
+                + "\(win.app.localizedName ?? "?") = \(Int(value))")
         }
     }
-
-    /// A window counts as parked when it sits entirely below the visible area or fully off to the
-    /// left — i.e. at most a pixel of it can be seen.
 }

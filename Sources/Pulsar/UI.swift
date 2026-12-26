@@ -66,6 +66,15 @@ extension Controller: NSMenuDelegate {
         guard let menu = statusItem?.menu else { return }
         menu.removeAllItems()
 
+        let modMask: NSEvent.ModifierFlags = {
+            switch hotkeyModifierName {
+            case "control": return .control
+            case "command": return .command
+            case "control-option": return [.control, .option]
+            default:        return .option
+            }
+        }()
+
         let trusted = AXIsProcessTrusted()
         let total = store.byHash.count
         let here = store.windows(store.current).count
@@ -76,7 +85,7 @@ extension Controller: NSMenuDelegate {
             string: "Pulsar\n",
             attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]
         )
-        let statusText = trusted
+        let statusText = trusted && !enabled ? "Paused — shortcuts are off" : trusted
             ? "Workspace \(store.current) · \(here) window\(here == 1 ? "" : "s") · \(total) managed"
             : "Accessibility permission needed"
         title.append(NSMutableAttributedString(
@@ -112,14 +121,13 @@ extension Controller: NSMenuDelegate {
             action: #selector(toggleOrientationFromMenu), keyEquivalent: "/"
         )
         layoutItem.target = self
-        layoutItem.keyEquivalentModifierMask = [hotkeyModifierName == "control" ? .control
-                                                : hotkeyModifierName == "command" ? .command : .option]
+        layoutItem.keyEquivalentModifierMask = modMask
         layoutItem.image = symbol(store.orientation == .horizontal
                                   ? "rectangle.split.2x1"
                                   : "rectangle.split.1x2")
         menu.addItem(layoutItem)
 
-        let enabledItem = NSMenuItem(title: "Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
+        let enabledItem = NSMenuItem(title: "Tiling Enabled", action: #selector(toggleEnabled), keyEquivalent: "")
         enabledItem.target = self
         enabledItem.state = enabled ? NSControl.StateValue.on : NSControl.StateValue.off
         enabledItem.image = symbol(enabled ? "checkmark.circle" : "pause.circle")
@@ -147,7 +155,7 @@ extension Controller: NSMenuDelegate {
         menu.addItem(.separator())
 
         if !trusted {
-            let grant = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibility),
+            let grant = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibilityPane),
                                    keyEquivalent: "")
             grant.target = self
             grant.image = symbol("exclamationmark.triangle")
@@ -160,19 +168,11 @@ extension Controller: NSMenuDelegate {
         let hotkeysItem = NSMenuItem(title: "Hotkeys", action: nil, keyEquivalent: "")
         hotkeysItem.image = symbol("keyboard")
         let hotkeysMenu = NSMenu()
-        let modMask: NSEvent.ModifierFlags = {
-            switch hotkeyModifierName {
-            case "control": return .control
-            case "command": return .command
-            default:        return .option
-            }
-        }()
-
         func binding(_ title: String, key: String, shift: Bool, action: Selector,
                      represented: Any? = nil) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
-            item.keyEquivalentModifierMask = shift ? [modMask, .shift] : [modMask]
+            item.keyEquivalentModifierMask = shift ? modMask.union(.shift) : modMask
             item.representedObject = represented
             return item
         }
@@ -211,6 +211,10 @@ extension Controller: NSMenuDelegate {
         for n in 1...9 {
             sendMenu.addItem(binding("\(n)", key: "\(n)", shift: true,
                                      action: #selector(menuSendToWorkspace), represented: "\(n)"))
+        }
+        for letter in "abcdefghijklmnopqrstuvwxyz" where !"hjkl".contains(letter) {
+            sendMenu.addItem(binding(String(letter), key: String(letter), shift: true,
+                                     action: #selector(menuSendToWorkspace), represented: String(letter)))
         }
         sendItem.submenu = sendMenu
         hotkeysMenu.addItem(sendItem)

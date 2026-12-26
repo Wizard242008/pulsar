@@ -1,3 +1,20 @@
+# Changelog
+
+Newest first. The app reads the section matching its own version to fill the "What's new" sheet, so
+keep the heading format exactly `## <version>` and the bullets starting with `- `.
+
+## 2.3.0
+
+- Faster: apps are scanned side by side with far fewer questions each, so one slow app no longer holds up the rest. Focus and move act on the panes directly instead of rescanning every app, and a workspace switch moves windows before it saves anything.
+- Locking the screen no longer makes Pulsar forget and re-find every window.
+- Resizing a window by hand sticks, at exactly the width you dragged it to, also in grids and vertical splits.
+- Switching workspaces returns to the window you last used there, not the first one.
+- Pausing tiling gives every window back and releases the shortcuts. It used to leave other workspaces' windows off-screen.
+- Updates restart Pulsar properly, check the developer signature before installing, and keep the old version if anything goes wrong. Pulsar also checks daily while it stays open, not only at launch.
+- New: Open at login, in Settings. New: Control + Option as the shortcut modifier.
+- Fixed: windows of an app that was still launching were sometimes never watched; hidden apps could be focused or swapped; un-minimising could send a window to another workspace; capped windows left gaps in grids.
+- The log has timestamps and keeps one previous file.
+
 ## 2.2.1
 
 - A long empty scan (locked screen, display sleep, a quiet stretch with no window events) can no longer pile every window onto the current desktop. The restore window used to expire 20 seconds after the last scan; now it stays armed while nothing is tracked, so returning windows are placed from the saved map instead of being adopted as new windows onto the desktop in view.
@@ -52,11 +69,6 @@
   the pane it was holding is released and the neighbour expands to the full width.
 - Directional focus follows the screen, not the window list, and the update installer waits for the
   old process to exit before swapping the bundle.
-
-# Changelog
-
-Newest first. The app reads the section matching its own version to fill the "What's new" sheet, so
-keep the heading format exactly `## <version>` and the bullets starting with `- `.
 
 ## 2.1.2
 

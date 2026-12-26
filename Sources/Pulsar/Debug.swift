@@ -291,9 +291,4 @@ extension Controller {
         }
         log("=== END DUMP")
     }
-
-    /// Ask for Accessibility, and — if it isn't granted yet — watch for it briefly.
-    ///
-    /// The watcher is deliberately bounded: once a second for one minute, then it stops forever.
-    /// A permanent poll would undo the whole point of an idle-free window manager.
 }
