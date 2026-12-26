@@ -114,6 +114,8 @@ if !duplicates().isEmpty {
     log("previous instance was still exiting — taking over")
 }
 
+guard Controller.confirmLocation() else { exit(0) }
+
 let controller = Controller()
 controller.start()
 

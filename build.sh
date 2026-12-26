@@ -61,6 +61,18 @@ rm -rf build/dmg
 mkdir -p build/dmg
 cp -R "$APP" build/dmg/
 ln -s /Applications build/dmg/Applications
+cat > "build/dmg/Read Me First.txt" <<'TXT'
+1. Drag Pulsar into Applications and open it from there.
+
+2. macOS will say it cannot verify Pulsar. Close the message, then open
+   System Settings > Privacy & Security, scroll down and click "Open Anyway".
+   You only do this once.
+
+3. The tour asks for the Accessibility permission and lets you try the shortcuts.
+
+Stuck? Press Option + Shift + / for all shortcuts, or choose Pause Tiling
+in the Pulsar menu to get every window back.
+TXT
 hdiutil create -volname "Pulsar" -srcfolder build/dmg -ov -format UDZO -quiet build/Pulsar.dmg
 rm -rf build/dmg
 ls -lh build/Pulsar.dmg | awk '{print "    dmg: " $5}'
@@ -72,7 +84,9 @@ fi
 
 echo "==> installing (single copy only)"
 pkill -x Pulsar 2>/dev/null || true
-sleep 0.3
+# Quitting hands every window back first, which can take a second or two. Opening the new bundle
+# while the old process is still closing only activates the old one, and then nothing is running.
+for _ in $(seq 1 75); do pgrep -x Pulsar >/dev/null || break; sleep 0.2; done
 rm -rf "$DEST"
 cp -R "$APP" "$DEST"
 rm -rf "$APP"          # leave exactly one bundle on disk
@@ -95,6 +109,11 @@ fi
 # kickstart dies instantly with CODESIGNING / "Launch Constraint Violation" while `open` starts the
 # new bundle fine. Launching via `open` also means the window manager is back immediately instead of
 # leaving the desktop unmanaged until the next login.
-open -a "$DEST" >/dev/null 2>&1 || true
+for _ in 1 2 3; do
+    open -a "$DEST" >/dev/null 2>&1 || true
+    sleep 1
+    pgrep -x Pulsar >/dev/null && break
+done
+pgrep -x Pulsar >/dev/null || { echo "    !! Pulsar did not start — open it from Applications"; exit 1; }
 
 echo "==> done: $DEST"

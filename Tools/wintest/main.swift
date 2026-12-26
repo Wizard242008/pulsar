@@ -49,6 +49,8 @@ final class WintestDelegate: NSObject, NSApplicationDelegate {
                          backing: .buffered, defer: false)
         w.title = title ?? "wintest-\(index)"
         w.isReleasedWhenClosed = false
+        // With "prefer tabs: always" in System Settings the windows would merge into one.
+        w.tabbingMode = .disallowed
         if forcedMin.width > 0 || forcedMin.height > 0 {
             w.contentMinSize = forcedMin
         }

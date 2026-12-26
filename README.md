@@ -30,7 +30,7 @@ If you have used [Hyprland](https://hyprland.org) on Linux, the model will be fa
 | Directional move | `Super` + `Shift` + arrows | `alt` + `Shift` + `h j k l` |
 | Resize | `Super` + right-drag, or binds | `alt` + `-` / `alt` + `=` |
 | Config file | `hyprland.conf` | none — keys are fixed |
-| Gaps and borders | configurable | none, panes sit edge to edge |
+| Gaps | configurable | none, small, medium or large |
 
 The differences come from the platform: windows keep their native title bars and traffic lights,
 and the whole application is one small menu-bar agent rather than a compositor.
@@ -56,9 +56,10 @@ Started…**, or from **Settings → Show the Guided Tour…**.
 To have it start by itself, turn on **Open Pulsar at login** in the last step of the tour or in
 Settings.
 
-> The app is signed with a self-signed certificate rather than notarised by Apple. On first launch
-> macOS may say it cannot verify the developer: right-click the app and choose **Open** once, or run
-> `xattr -dr com.apple.quarantine /Applications/Pulsar.app`.
+> **macOS says it cannot verify Pulsar.** The app is signed, but not notarised by Apple. Open it once
+> and close the warning, then go to System Settings → **Privacy & Security**, scroll down and click
+> **Open Anyway**. On macOS 14 and earlier you can right-click the app and choose **Open** instead.
+> You only do this once.
 
 <details>
 <summary>Build from source</summary>
@@ -85,13 +86,10 @@ On first launch the tour handles it. If you ever need to do it by hand:
    Accessibility** — Pulsar's button deep-links straight to that pane, not the top of the section)
 2. If **Pulsar** is not in the list, click **+** and choose `/Applications/Pulsar.app`
 3. Turn the switch next to **Pulsar** on
-4. **Relaunch Pulsar.** macOS only applies a permission to processes started *after* the switch was
-   turned on, so a grant never takes effect in the running app — this is the step people miss. The
-   tour and Settings both offer a **Relaunch Pulsar** button; you do not need to quit by hand.
+Tiling starts by itself a moment later. If it does not, use **Relaunch Pulsar** in Settings.
 
 Until it is granted the app cannot read or move windows, so nothing will tile. The menu shows
-*Accessibility permission needed*, Settings shows the same line in orange with the two buttons, and
-the tour's status line turns green the moment the switch is on.
+*Accessibility permission needed* and the tour's status line turns green once the switch is on.
 
 ## Keys
 
@@ -101,13 +99,14 @@ the tour's status line turns green the moment the switch is on.
 | `alt` + `Shift` + `h` `j` `k` `l` | move the focused window |
 | `alt` + `-` / `alt` + `=` | shrink / grow the focused window |
 | `alt` + `/` | toggle horizontal / vertical split |
+| `alt` + `` ` `` | back to the last workspace |
+| `alt` + `Shift` + `/` | show or hide the shortcut card |
 | `alt` + `1`…`9` | switch to workspace 1–9 |
 | `alt` + `Shift` + `1`…`9` | send the focused window to that workspace |
 | `alt` + `a`…`z` (except `h j k l`) | switch to that lettered workspace |
 | `alt` + `Shift` + letter | send the focused window to that workspace |
 
-The menu's **Hotkeys** submenu lists every binding and follows the modifier chosen in Settings. Its
-items also work when clicked, so the menu and the keyboard stay in step.
+`alt` is the Option key. Press `alt` + `Shift` + `/` any time for a card with all of these.
 
 Clicking an app in the Dock, or reaching it with Cmd-Tab, jumps to the workspace that holds its
 window.
@@ -118,10 +117,11 @@ window.
 
 | Setting | Effect |
 |---|---|
+| Space between windows | none, small, medium or large |
 | Follow an app to its workspace | clicking an app jumps to the workspace holding its window |
 | Focus follows mouse | hovering focuses a window, and entering a workspace focuses the pane under the pointer |
 | Restore my layout at launch | windows return to their workspaces on launch; off means everything starts on one |
-| Modifier for all shortcuts | moves the whole scheme from `alt` to `control`, `command` or `control`+`option`, applied immediately; the Hotkeys menu updates to match |
+| Modifier for all shortcuts | moves the whole scheme from `alt` to `control`, `command` or `control`+`option`, applied immediately |
 | Open Pulsar at login | adds Pulsar to the system's login items |
 | Check for Updates | runs an update check on demand |
 | Show Log | opens `~/Library/Logs/Pulsar.log` |
@@ -153,8 +153,12 @@ window.
 
 Workspaces are `1`–`9` and `a`–`z`, excluding `h`, `j`, `k`, `l` because those focus windows.
 
-Windows on other workspaces are moved to the bottom-left corner of the screen, one pixel past the
-edges, where they cannot be seen or clicked. Switching back moves them into place.
+Windows on other workspaces are moved to the bottom-left corner of the screen, behind the ones in use.
+macOS always keeps one point of a window on screen, so on an empty workspace, or with space between
+windows, a hairline can remain there. Switching back moves them into place.
+
+To keep an app out of the layout altogether, bring it to the front and choose **Leave “App” Alone**
+in the Pulsar menu.
 
 The current workspace, the layout direction, each window's size and its workspace are stored in
 `~/Library/Preferences/com.devansh.pulsar.plist`.
@@ -236,11 +240,14 @@ swiftc -O -swift-version 5 -target arm64-apple-macos13.0 Sources/Pulsar/*.swift 
 | `Sources/Pulsar/Onboarding.swift` | first-run tour, permission deep link and relaunch |
 | `Sources/Pulsar/WhatsNew.swift` | post-update notes, read from `Resources/CHANGELOG.md` |
 | `Sources/Pulsar/Update.swift` | release check and install |
+| `Sources/Pulsar/Preferences.swift` | gaps, ignored apps, modifier names |
+| `Sources/Pulsar/CheatSheet.swift` | the shortcut card |
 | `Sources/Pulsar/LoginItem.swift` | starting at login |
 | `Sources/Pulsar/Log.swift` | background log writer |
 | `Sources/Pulsar/Feedback.swift` | bug report, feature request and diagnostics |
 | `Sources/Pulsar/Debug.swift` | development hooks driven by `notifyutil` |
 | `Tools/makeicon` | draws the app icon at every iconset size |
+| `Tools/wintest` | the windows the live tests open and close; `build.sh` does not build it |
 | `Tools/wmpeek` | reads window geometry without Accessibility |
 
 `python3 tests/run.py --layout` runs the layout tests without touching any window. Without the flag

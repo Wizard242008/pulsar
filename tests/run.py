@@ -73,6 +73,8 @@ def main():
         windows.pop(key)
     prefs["windowWorkspaces"] = windows
     prefs["currentWorkspace"] = S.WS
+    prefs["orientation"] = "h"      # what the layout assertions assume; restored afterwards
+    prefs["paneGap"] = 0
     subprocess.run(["defaults", "import", "com.devansh.pulsar", "-"],
                    input=plistlib.dumps(prefs), check=True)
     S.sh("launchctl kickstart -k gui/$(id -u)/com.devansh.pulsar")
@@ -83,11 +85,20 @@ def main():
     S.STATE["vr"] = S.visible_rect()
     print(f"visible frame: {S.STATE['vr']}")
 
+    # The first tests talk to the helper app but nothing started it before they ran.
+    if not S.sh("pgrep -x wintest").stdout.strip():
+        S.sh(f"open -g '{BIN}/Wintest.app'")
+        time.sleep(2)
+    # Windows found in the first 20 s after a launch are placed from the saved map on purpose.
+    time.sleep(20)
+
     # Teach the manager that the test app lives on the test workspace; otherwise its saved home is
     # some other workspace and windows are correctly parked instead of tiled there.
     S.wintest("closeall", wait=0.5)
 
-    selected = [(n, t, f) for n, t, f in S.TESTS if not only or only in t or only in n]
+    # A filter may list several names: "a tests|another test".
+    wanted = only.split("|") if only else []
+    selected = [(n, t, f) for n, t, f in S.TESTS if not wanted or any(w in t or w in n for w in wanted)]
     print(f"running {len(selected)} of {len(S.TESTS)} tests\n")
 
     passed, failed, skipped = 0, [], 0

@@ -87,7 +87,7 @@ def dump():
     head = re.search(r"=== DUMP ws=(\S+) orientation=(\S+) tracked=(\d+)", block)
     meta = {"ws": head.group(1), "orientation": head.group(2), "tracked": int(head.group(3))} if head else {}
     for line in block.splitlines():
-        m = re.match(r"pulsar:\s+app (\S+) pid=(\d+) axWindows=(\d+)", line)
+        m = re.match(r"pulsar:\s+app (.+?) pid=(\d+) axWindows=(\d+)", line)
         if m:
             current = m.group(1)
             apps[current] = []
@@ -672,3 +672,18 @@ def _():
 def _():
     good = {k for k, v in LAYOUT["workspaceNames"].items() if v}
     eq(good, {"1", "9", "a", "z"}, "reachable workspaces")
+
+
+# ---- gaps
+@test("gaps_are_even_between_and_around_panes", "layout")
+def _():
+    a, b = case("gapTwo")
+    eq((a["x"], a["y"]), (12, 12), "outer margin")
+    close(b["x"] - (a["x"] + a["w"]), 12, "space between the panes")
+    close(1000 - (b["x"] + b["w"]), 12, "right margin")
+    close(500 - (a["y"] + a["h"]), 12, "bottom margin")
+    eq(case("gapOne")[0]["w"], 976, "a single window keeps the margin too")
+
+
+@test("gap_never_swallows_a_pane", "layout")
+def _(): ok(case("gapHuge")[0]["w"] >= 1, "pane vanished")

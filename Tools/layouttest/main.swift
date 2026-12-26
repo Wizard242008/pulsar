@@ -87,6 +87,14 @@ for dir in [Direction.left, .right, .up, .down] {
     gridNeighbours["\(dir)"] = grid
 }
 
+// The same space between panes and around them.
+for (name, count) in [("gapOne", 1), ("gapTwo", 2)] {
+    let area = CGRect(x: 0, y: 0, width: 1000, height: 500).insetBy(dx: 6, dy: 6)
+    let cells = Layout.frames(weights: Array(repeating: 1, count: count), minimums: [], in: area, orientation: .horizontal)
+    cases.append((name, Layout.padded(cells, gap: 12)))
+}
+cases.append(("gapHuge", Layout.padded([CGRect(x: 0, y: 0, width: 10, height: 10)], gap: 60)))
+
 // A capped window inside a grid row must not leave a gap either.
 cases.append(("gridCapped",
               Layout.grid(weights: [1, 1, 1, 1], minWidths: [44, 44, 44, 44], minHeights: [44, 44, 44, 44],

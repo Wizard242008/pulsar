@@ -189,6 +189,15 @@ enum Layout {
         return out
     }
 
+    /// Shrink every cell by half a gap on each side. A gap never eats a pane whole.
+    static func padded(_ cells: [CGRect], gap: CGFloat) -> [CGRect] {
+        guard gap > 0 else { return cells }
+        return cells.map { cell in
+            cell.insetBy(dx: min(gap / 2, max(0, (cell.width - 1) / 2)),
+                         dy: min(gap / 2, max(0, (cell.height - 1) / 2)))
+        }
+    }
+
     /// Grid for 3+ windows: rows of columns, each axis allocated with `slice`.
     ///
     /// A single row thin enough for 7 windows puts every pane below the minimum width apps accept,

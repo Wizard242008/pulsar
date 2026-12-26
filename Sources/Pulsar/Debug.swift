@@ -40,34 +40,39 @@ extension Controller {
         runDebugCommand(command)
     }
 
-    /// Drive the WM from outside for testing: `notifyutil -p com.devansh.pulsar.cmd.ws-2`.
-    /// Commands: ws-<name>, move-<name>, focus-<dir>, orient, dump.
-    /// Try every known way of hiding a window and report which one the window server accepts.
-    /// macOS clamps window positions to keep a sliver on screen, so "park at -30000" silently
-    /// becomes "park at -800" — visible to the user and useless as a hide.
-    func parkProbe() {
-        guard let win = store.windows(store.current).first else { log("parkProbe: no window"); return }
-        let app = win.app.localizedName ?? "?"
-        guard let original = AX.currentFrame(win.el) else { return }
-        log("parkProbe on \(app) \(Int(original.width))x\(Int(original.height))")
-
-        func report(_ label: String) {
-            let f = AX.currentFrame(win.el) ?? .zero
-            log("  \(label): x=\(Int(f.minX)) y=\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
+    /// Try hiding spots with one app's window ("probe-<bundle id>") and report where macOS really
+    /// leaves it. Positions are clamped to keep part of a window reachable, and the rules are not
+    /// documented, so this is the only way to know.
+    func parkProbe(_ bundleId: String) {
+        guard let win = store.byHash.values.first(where: { $0.app.bundleIdentifier == bundleId }),
+              let start = AX.currentFrame(win.el) else { log("probe: no window for \(bundleId)"); return }
+        let v = axVisibleFrame, s = axScreenFrame
+        let w = start.width
+        let spots: [(String, CGPoint)] = [
+            ("bottom-left 1pt", CGPoint(x: v.minX - w + 1, y: v.maxY - 1)),
+            ("bottom-left 0.5pt", CGPoint(x: v.minX - w + 0.5, y: v.maxY - 1)),
+            ("bottom-left 0.1pt", CGPoint(x: v.minX - w + 0.1, y: v.maxY - 1)),
+            ("bottom-left 0pt", CGPoint(x: s.minX - w, y: s.maxY)),
+            ("bottom-right 1pt", CGPoint(x: s.maxX - 1, y: s.maxY - 1)),
+            ("bottom-right 0.5pt", CGPoint(x: s.maxX - 0.5, y: s.maxY - 1)),
+            ("bottom-right 0.1pt", CGPoint(x: s.maxX - 0.1, y: s.maxY - 1)),
+            ("bottom-right 0pt", CGPoint(x: s.maxX, y: s.maxY)),
+        ]
+        for (name, spot) in spots {
+            AX.setPosition(win.el, start.origin)
+            AX.setPosition(win.el, spot)
+            // Read more than once: the window server can accept a spot and take it back later.
+            var seen: [String] = []
+            for delay: UInt32 in [0, 60_000, 400_000] {
+                usleep(delay)
+                let f = AX.currentFrame(win.el) ?? .zero
+                let shown = f.intersection(s)
+                seen.append("\(f.minX),\(f.minY) shows \(shown.isNull ? "nothing" : "\(shown.width)x\(shown.height)")")
+            }
+            log("probe \(name): " + seen.joined(separator: " | "))
         }
-
-        AX.setPosition(win.el, CGPoint(x: -30000, y: 0)); report("x=-30000")
-        AX.setPosition(win.el, CGPoint(x: 0, y: 3000));  report("y=+3000")
-        AX.setPosition(win.el, CGPoint(x: -30000, y: 3000)); report("both")
-        AX.setSize(win.el, CGSize(width: 1, height: 1)); report("size 1x1")
-        AX.setSize(win.el, CGSize(width: original.width, height: original.height))
-        AX.setPosition(win.el, original.origin)
-        AX.setBool(win.el, kAXMinimizedAttribute as CFString, true); report("minimized")
-        AX.setBool(win.el, kAXMinimizedAttribute as CFString, false); report("restored")
-        let v = axVisibleFrame
-        AX.setPosition(win.el, CGPoint(x: v.minX - original.width + 1, y: v.maxY - 1)); report("corner park")
-        AX.setPosition(win.el, original.origin)
-        log("parkProbe done")
+        AX.setPosition(win.el, start.origin)
+        log("probe done")
     }
 
     func runDebugCommand(_ command: String) {
@@ -160,6 +165,8 @@ extension Controller {
             }
             return
         }
+        if command == "back" { switchBack(from: "debug"); return }
+        if command == "cheatsheet" { toggleCheatSheet(); return }
         if command == "help" { showHelp(); return }
         if command == "hoveron" {
             focusFollowsMouse = true
@@ -197,7 +204,10 @@ extension Controller {
         }
         let (verb, arg) = (parts[0], parts[1])
         switch verb {
-        case "probe": parkProbe()
+        case "probe": parkProbe(arg)
+        case "gap":   setPaneGap(Int(arg) ?? 0)
+        case "ignore": setIgnored(arg, true)
+        case "manage": setIgnored(arg, false)
         case "ws":    switchWorkspace(arg, from: "debug")
         case "move":  moveToWorkspace(arg)
         case "maxes":
@@ -269,6 +279,7 @@ extension Controller {
     /// Print every AX window per app: subrole, title, frame, and whether we track it.
     /// This is the ground truth for "why is that window not tiled?".
     func dumpState() {
+        let target = focused()
         log("=== DUMP ws=\(store.current) orientation=\(store.orientation) "
             + "tracked=\(store.byHash.count) trusted=\(AXIsProcessTrusted())")
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
@@ -281,7 +292,9 @@ extension Controller {
                 let sub = AX.string(el, kAXSubroleAttribute as CFString) ?? "(no subrole)"
                 let f = AX.currentFrame(el) ?? .zero
                 let tracked = store.byHash[CFHash(el)] != nil
-                let focused = AX.bool(el, kAXFocusedAttribute as CFString) ?? false
+                // What a move or focus command would act on, not the window's own claim, which is
+                // often false even for the key window.
+                let focused = target != nil && store.byHash[CFHash(el)] === target
                 log("    [\(sub)] \"\(title.prefix(36))\" "
                     + "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) "
                     + "tracked=\(tracked)"

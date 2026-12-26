@@ -85,6 +85,7 @@ struct Key {
 
     static let minus = Key(code: kVK_ANSI_Minus)
     static let equal = Key(code: kVK_ANSI_Equal)
+    static let grave = Key(code: kVK_ANSI_Grave)
     static let slash = Key(code: kVK_ANSI_Slash)
 
     private static let letters: [Character: Int] = [

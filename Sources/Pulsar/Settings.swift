@@ -116,6 +116,44 @@ extension Controller {
             return row
         }
 
+        /// A label on the left and a popup on the right.
+        func popupRow(_ title: String, _ choices: [String], selected: Int, action: Selector) -> NSView {
+            let row = NSView()
+            let label = NSTextField(labelWithString: title)
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: choices)
+            popup.selectItem(at: selected)
+            popup.target = self
+            popup.action = action
+            for view in [label, popup] as [NSView] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(view)
+            }
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+                label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                popup.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                popup.topAnchor.constraint(equalTo: row.topAnchor),
+                popup.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+                popup.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 12),
+            ])
+            return row
+        }
+
+        // MARK: LAYOUT
+
+        add(heading("LAYOUT"), spacingAfter: 8)
+        add(popupRow("Space between windows", Self.gapChoices.map(\.title),
+                     selected: Self.gapChoices.firstIndex { CGFloat($0.points) == paneGap } ?? 0,
+                     action: #selector(settingsGapChanged(_:))), spacingAfter: 8)
+        let ignoredNote = NSTextField(wrappingLabelWithString: ignoredApps.isEmpty
+            ? "To keep an app out of the layout, bring it to the front and choose “Leave … Alone” in the Pulsar menu."
+            : "Left alone: " + ignoredApps.map(Self.appName).sorted().joined(separator: ", ")
+                + ". Change this in the Pulsar menu.")
+        ignoredNote.font = .systemFont(ofSize: 11)
+        ignoredNote.textColor = .secondaryLabelColor
+        add(ignoredNote, spacingAfter: 22)
+
         // MARK: BEHAVIOUR
 
         add(heading("BEHAVIOUR"), spacingAfter: 8)
@@ -140,31 +178,10 @@ extension Controller {
         // MARK: KEYS
 
         add(heading("KEYS"), spacingAfter: 8)
-        let modifierRow = NSView()
-        let modifierLabel = NSTextField(labelWithString: "Modifier for all shortcuts")
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: ["Option ⌥", "Control ⌃", "Command ⌘", "Control + Option ⌃⌥"])
-        switch hotkeyModifierName {
-        case "control": popup.selectItem(at: 1)
-        case "command": popup.selectItem(at: 2)
-        case "control-option": popup.selectItem(at: 3)
-        default: popup.selectItem(at: 0)
-        }
-        popup.target = self
-        popup.action = #selector(settingsModifierChanged(_:))
-        for view in [modifierLabel, popup] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            modifierRow.addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            modifierLabel.leadingAnchor.constraint(equalTo: modifierRow.leadingAnchor),
-            modifierLabel.centerYAnchor.constraint(equalTo: modifierRow.centerYAnchor),
-            popup.trailingAnchor.constraint(equalTo: modifierRow.trailingAnchor),
-            popup.topAnchor.constraint(equalTo: modifierRow.topAnchor),
-            popup.bottomAnchor.constraint(equalTo: modifierRow.bottomAnchor),
-            popup.leadingAnchor.constraint(greaterThanOrEqualTo: modifierLabel.trailingAnchor, constant: 12),
-        ])
-        add(modifierRow, spacingAfter: 6)
+        add(popupRow("Modifier for all shortcuts",
+                     ["Option ⌥", "Control ⌃", "Command ⌘", "Control + Option ⌃⌥"],
+                     selected: Self.modifierNames.firstIndex(of: hotkeyModifierName) ?? 0,
+                     action: #selector(settingsModifierChanged(_:))), spacingAfter: 6)
 
         let modifierNote = NSTextField(wrappingLabelWithString:
             "Applies to focus, move, resize, layout and workspace shortcuts. Shift is added for the “move” variants. Command replaces everyday shortcuts such as ⌘C, ⌘V and ⌘Q in every app; Control + Option conflicts with the least.")
@@ -173,6 +190,7 @@ extension Controller {
         add(modifierNote, spacingAfter: 8)
 
         add(buttonRow([("Show the Guided Tour…", #selector(settingsShowTour)),
+                       ("Shortcut Card", #selector(toggleCheatSheet)),
                        ("Pulsar Help", #selector(showHelp))]), spacingAfter: 22)
 
         // MARK: PERMISSIONS
@@ -190,7 +208,7 @@ extension Controller {
             add(buttonRow([("Re-tile Now", #selector(settingsRetile)),
                            ("Relaunch Pulsar", #selector(relaunchApp))]), spacingAfter: 6)
             let note = NSTextField(wrappingLabelWithString:
-                "macOS applies a permission only to processes started after the switch was turned on. Relaunch if tiling is not working yet.")
+                "Tiling starts by itself once the permission is on. If it has not, relaunch.")
             note.font = .systemFont(ofSize: 11)
             note.textColor = .secondaryLabelColor
             add(note, spacingAfter: 22)
@@ -198,7 +216,7 @@ extension Controller {
             add(buttonRow([("Open Accessibility Settings…", #selector(openAccessibilityPane)),
                            ("Check Again", #selector(settingsCheckPermission))]), spacingAfter: 6)
             let note = NSTextField(wrappingLabelWithString:
-                "In System Settings, switch Pulsar on under Privacy & Security → Accessibility, then relaunch. This line turns green when the permission is seen.")
+                "In System Settings, switch Pulsar on under Privacy & Security → Accessibility. Tiling starts by itself.")
             note.font = .systemFont(ofSize: 11)
             note.textColor = .secondaryLabelColor
             add(note, spacingAfter: 22)
@@ -275,10 +293,17 @@ extension Controller {
     }
 
     @objc func settingsModifierChanged(_ sender: NSPopUpButton) {
-        let names = ["option", "control", "command", "control-option"]
-        let name = names[max(0, min(sender.indexOfSelectedItem, names.count - 1))]
+        let name = Self.modifierNames[max(0, min(sender.indexOfSelectedItem, Self.modifierNames.count - 1))]
         UserDefaults.standard.set(name, forKey: "hotkeyModifier")
         reRegisterHotkeys()
+        closeCheatSheet()
+        if onboardingWindow != nil { renderOnboardingStep() }
+    }
+
+    static let modifierNames = ["option", "control", "command", "control-option"]
+
+    @objc func settingsGapChanged(_ sender: NSPopUpButton) {
+        setPaneGap(Self.gapChoices[max(0, min(sender.indexOfSelectedItem, Self.gapChoices.count - 1))].points)
     }
 
     @objc func settingsRetile() { refresh() }
@@ -633,6 +658,8 @@ extension Controller {
     alt + shift + h j k l    move the focused window
     alt + -  /  alt + =      shrink / grow
     alt + /                  toggle horizontal / vertical
+    alt + `                  back to the last workspace
+    alt + shift + /          shortcut card
     alt + 1…9                switch workspace
     alt + shift + 1…9        send window to workspace
     alt + a…z                lettered workspaces

@@ -189,6 +189,13 @@ enum AX {
         return out
     }
 
+    /// Whether a window its app no longer lists is still there and not minimised.
+    static func stillExists(_ el: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXMinimizedAttribute as CFString, &value) == .success else { return false }
+        return (value as? NSNumber)?.boolValue != true
+    }
+
     /// Native full-screen detection.
     ///
     /// A full-screen window is a trap for a tiling WM: macOS moves it to its own Space, so writing
